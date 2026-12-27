@@ -1,4 +1,4 @@
-import { Component, NgZone, OnInit, computed, signal } from '@angular/core';
+import { Component, HostListener, NgZone, OnInit, computed, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import {
@@ -286,6 +286,9 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
             </div>
           } @else {
             <div class="breadcrumbs">
+              @if (driveBreadcrumbs().length > 1) {
+                <button class="btn" (click)="navigateDriveBack()">← Atrás</button>
+              }
               @for (crumb of driveBreadcrumbs(); track crumb.id; let idx = $index) {
                 <button class="btn btn-ghost crumb-btn" (click)="navigateBreadcrumb(idx)">
                   {{ crumb.name }}
@@ -433,6 +436,10 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
       @if (selectedManga(); as manga) {
         <div class="modal-backdrop" (click)="closeDetail()">
           <div class="detail-drawer" (click)="$event.stopPropagation()">
+            <div class="detail-topbar">
+              <button class="btn btn-ghost" (click)="closeDetail()">← Atrás</button>
+              <button class="btn btn-ghost" (click)="closeDetail()" title="Cerrar (Esc)">✕</button>
+            </div>
             <div class="detail-header">
               <div class="detail-cover">
                 @if (manga.coverUrl) {
@@ -1206,6 +1213,13 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
       gap: 18px;
     }
 
+    .detail-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin: -8px -8px -6px -8px;
+    }
+
     .detail-cover {
       aspect-ratio: 2 / 3;
       border-radius: 10px;
@@ -1548,6 +1562,19 @@ export class AppComponent implements OnInit {
 
   closeDetail(): void {
     this.selectedManga.set(null);
+  }
+
+  @HostListener('window:keydown.escape')
+  onEscapeKey(): void {
+    if (!this.activeReader() && this.selectedManga()) {
+      this.closeDetail();
+    }
+  }
+
+  async navigateDriveBack(): Promise<void> {
+    const bc = this.driveBreadcrumbs();
+    if (bc.length <= 1) return;
+    await this.navigateBreadcrumb(bc.length - 2);
   }
 
   startReading(manga: LibraryItem): void {

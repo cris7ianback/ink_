@@ -1,6 +1,7 @@
 package com.ink.reader.ui
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -468,6 +469,28 @@ fun InkApp() {
     }
 
     InkTheme(darkTheme = darkTheme) {
+        // Native Android back gesture / button handling
+        BackHandler(
+            enabled = activeReader != null ||
+                selectedManga != null ||
+                (activeTab == 2 && driveFolderStack.size > 1) ||
+                activeTab != 0
+        ) {
+            when {
+                activeReader != null -> activeReader = null
+                selectedManga != null -> selectedManga = null
+                activeTab == 2 && driveFolderStack.size > 1 -> {
+                    driveFolderStack = driveFolderStack.dropLast(1)
+                    scope.launch {
+                        driveEntries = runCatching {
+                            driveClient.listFolder(driveFolderStack.last().first)
+                        }.getOrDefault(emptyList())
+                    }
+                }
+                activeTab != 0 -> activeTab = 0
+            }
+        }
+
         val currentReader = activeReader
         if (currentReader != null) {
             ReaderScreen(
@@ -1106,6 +1129,15 @@ fun InkApp() {
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(onClick = { selectedManga = null }) {
+                            Text("← Atrás")
+                        }
+                    }
                     Text(mangaDetail.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),

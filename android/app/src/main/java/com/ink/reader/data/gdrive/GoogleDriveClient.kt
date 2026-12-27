@@ -167,7 +167,20 @@ class GoogleDriveClient(
                 .add("redirect_uri", redirectUri)
                 .build()
 
-            exchangeToken(form)
+            // Give Android a moment to bring Ink back to foreground (via ink://oauth-done)
+            // so background network/DNS restrictions lift before exchanging the OAuth code.
+            var lastErr: Exception? = null
+            for (attempt in 0 until 5) {
+                if (attempt > 0) Thread.sleep(700L * attempt) else Thread.sleep(600L)
+                try {
+                    exchangeToken(form)
+                    lastErr = null
+                    break
+                } catch (e: Exception) {
+                    lastErr = e
+                }
+            }
+            if (lastErr != null) throw lastErr
         }
     }.await()
 

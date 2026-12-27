@@ -3,6 +3,7 @@ package com.ink.reader.ui
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -14,7 +15,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -65,11 +69,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.ink.reader.R
 import com.ink.reader.data.db.ChapterTrackerEntity
 import com.ink.reader.data.db.InkDatabase
 import com.ink.reader.data.db.LibraryEntity
@@ -191,6 +197,9 @@ fun InkApp() {
     val filteredLibrary = remember(library, latestProgressByManga, statusFilter) {
         if (statusFilter == StatusFilter.ALL) library
         else library.filter { readBadgeFor(it).filter == statusFilter }
+    }
+    val continueReading = remember(library, latestProgressByManga) {
+        library.filter { readBadgeFor(it).filter == StatusFilter.READING }.take(4)
     }
 
     // Detail & Reader state
@@ -462,7 +471,21 @@ fun InkApp() {
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 TopAppBar(
-                    title = { Text("Ink", fontWeight = FontWeight.Bold) },
+                    title = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_ink_logo),
+                                contentDescription = "Ink",
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                            Text("Ink", fontWeight = FontWeight.Bold)
+                        }
+                    },
                     actions = {
                         if (activeTab == 0) {
                             IconButton(onClick = { checkForNewChapters(silent = false) }) {
@@ -550,6 +573,65 @@ fun InkApp() {
                                 }
                             }
 
+                            if (continueReading.isNotEmpty() && statusFilter == StatusFilter.ALL) {
+                                Text(
+                                    "CONTINUAR LEYENDO",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    continueReading.forEach { item ->
+                                        val b = readBadgeFor(item)
+                                        Card(
+                                            shape = RoundedCornerShape(14.dp),
+                                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                            modifier = Modifier
+                                                .width(220.dp)
+                                                .clickable { openManga(item) }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(8.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(42.dp)
+                                                        .height(60.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                ) {
+                                                    if (item.coverUrl.isNotBlank()) {
+                                                        AsyncImage(
+                                                            model = item.coverUrl,
+                                                            contentDescription = item.title,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.fillMaxSize()
+                                                        )
+                                                    }
+                                                }
+                                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Text(item.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Text(b.label, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    LinearProgressIndicator(
+                                                        progress = { b.pct / 100f },
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             if (filteredLibrary.isEmpty()) {
                                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Column(
@@ -582,7 +664,7 @@ fun InkApp() {
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Card(
-                                                shape = RoundedCornerShape(10.dp),
+                                                shape = RoundedCornerShape(14.dp),
                                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                                             ) {
                                                 Box(
@@ -860,7 +942,7 @@ fun InkApp() {
                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Card(
-                                                shape = RoundedCornerShape(10.dp),
+                                                shape = RoundedCornerShape(14.dp),
                                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                                             ) {
                                                 Box(

@@ -26,7 +26,7 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
       <!-- Sidebar -->
       <aside class="sidebar">
         <div class="brand">
-          <div class="brand-dot"></div>
+          <img src="logo.png" alt="Ink" class="brand-logo" />
           <span class="brand-name">Ink</span>
         </div>
 
@@ -94,9 +94,39 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
             </div>
           </header>
 
+          @if (continueReading().length > 0 && statusFilter() === 'all' && !libraryFilter().trim()) {
+            <section class="continue-section">
+              <div class="section-label">Continuar leyendo</div>
+              <div class="continue-row">
+                @for (item of continueReading(); track item.id) {
+                  @let st = getReadStatus(item);
+                  <article class="continue-card" (click)="openMangaDetail(item)">
+                    <div class="continue-thumb">
+                      @if (item.coverUrl) {
+                        <img [src]="item.coverUrl" [alt]="item.title" loading="lazy" />
+                      } @else {
+                        <div class="cover-placeholder">{{ item.format.toUpperCase() }}</div>
+                      }
+                    </div>
+                    <div class="continue-info">
+                      <div class="continue-title">{{ item.title }}</div>
+                      <div class="continue-sub">{{ progressMap()[item.id]?.chapterTitle || item.sourceType }}</div>
+                      <div class="continue-progress-row">
+                        <div class="continue-bar">
+                          <div class="continue-fill" [style.width.%]="st.pct"></div>
+                        </div>
+                        <span class="continue-pct">{{ st.label }}</span>
+                      </div>
+                    </div>
+                  </article>
+                }
+              </div>
+            </section>
+          }
+
           @if (filteredLibrary().length === 0) {
             <div class="empty-state">
-              <div class="empty-mark">Ink</div>
+              <img src="logo.png" alt="Ink" class="empty-logo" />
               <h2>Tu biblioteca está vacía</h2>
               <p>Agrega una carpeta local (imágenes, .cbz, .zip, .pdf), conecta Google Drive o explora MangaDex y OPDS.</p>
               <div class="empty-actions">
@@ -504,11 +534,123 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
       padding: 4px 10px;
     }
 
-    .brand-dot {
-      width: 14px;
-      height: 14px;
-      border-radius: 50%;
+    .brand-logo {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      object-fit: cover;
+      border: 1px solid var(--border);
+    }
+
+    .empty-logo {
+      width: 64px;
+      height: 64px;
+      border-radius: 16px;
+      border: 1px solid var(--border);
+    }
+
+    .continue-section {
+      margin-bottom: 26px;
+    }
+
+    .section-label {
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-bottom: 10px;
+    }
+
+    .continue-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 12px;
+    }
+
+    .continue-card {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px;
+      border-radius: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+    }
+
+    .continue-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--text-muted);
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.25);
+    }
+
+    .continue-thumb {
+      width: 46px;
+      height: 66px;
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .continue-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .continue-info {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .continue-title {
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .continue-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .continue-progress-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 2px;
+    }
+
+    .continue-bar {
+      flex: 1;
+      height: 3px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+    }
+
+    .continue-fill {
+      height: 100%;
       background: var(--accent);
+    }
+
+    .continue-pct {
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-muted);
     }
 
     .brand-name {
@@ -627,6 +769,9 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
 
     .search-input {
       width: 220px;
+      border-radius: 999px;
+      padding-left: 14px;
+      padding-right: 14px;
     }
 
     .source-select {
@@ -635,8 +780,8 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
 
     .manga-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
-      gap: 20px;
+      grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+      gap: 22px 18px;
     }
 
     .manga-card {
@@ -644,20 +789,26 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
       display: flex;
       flex-direction: column;
       gap: 8px;
-      transition: transform 0.15s ease;
+      transition: transform 0.18s ease;
     }
 
     .manga-card:hover {
-      transform: translateY(-2px);
+      transform: translateY(-3px);
     }
 
     .cover-wrap {
       position: relative;
       aspect-ratio: 2 / 3;
-      border-radius: 12px;
+      border-radius: 14px;
       overflow: hidden;
       background: var(--surface);
       border: 1px solid var(--border);
+      transition: box-shadow 0.2s ease, border-color 0.2s ease;
+    }
+
+    .manga-card:hover .cover-wrap {
+      border-color: rgba(255, 255, 255, 0.2);
+      box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
     }
 
     .cover-wrap img {
@@ -683,16 +834,22 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
       position: absolute;
       top: 8px;
       left: 8px;
-      background: var(--overlay);
-      color: var(--text);
+      background: rgba(10, 10, 10, 0.68);
+      backdrop-filter: blur(10px);
+      color: #f5f5f5;
+      font-size: 9px;
+      letter-spacing: 0.06em;
     }
 
     .status-badge {
       position: absolute;
       top: 8px;
       right: 8px;
-      background: var(--overlay);
-      color: var(--text-muted);
+      background: rgba(10, 10, 10, 0.68);
+      backdrop-filter: blur(10px);
+      color: #d4d4d4;
+      font-size: 9px;
+      letter-spacing: 0.04em;
     }
 
     .status-badge.status-reading {
@@ -778,9 +935,11 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
     .card-title {
       font-size: 13px;
       font-weight: 600;
-      white-space: nowrap;
+      line-height: 1.3;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
       overflow: hidden;
-      text-overflow: ellipsis;
     }
 
     .card-sub {
@@ -1154,6 +1313,12 @@ export class AppComponent implements OnInit {
   readonly chapters = signal<Chapter[]>([]);
   readonly loadingChapters = signal(false);
   readonly activeReader = signal<{ manga: LibraryItem; chapter: Chapter } | null>(null);
+
+  readonly continueReading = computed(() =>
+    this.library()
+      .filter((i) => this.getReadStatus(i).kind === 'reading')
+      .slice(0, 3),
+  );
 
   readonly filteredLibrary = computed(() => {
     const q = this.libraryFilter().trim().toLowerCase();

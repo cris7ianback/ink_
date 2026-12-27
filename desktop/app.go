@@ -26,6 +26,7 @@ type App struct {
 	cache           *cache.Manager
 	gdrive          *gdrive.Client
 	registry        *sources.Registry
+	anzmanga        *sources.AnzMangaSource
 	mangadex        *sources.MangaDexSource
 	prefetchCh      chan models.Chapter
 	prefetchQueued  atomic.Int32
@@ -55,8 +56,9 @@ func (a *App) startup(ctx context.Context) {
 	a.registry = sources.NewRegistry()
 
 	settings, _ := store.GetSettings()
+	a.anzmanga = sources.NewAnzManga()
 	a.mangadex = sources.NewMangaDex(settings.MangaDexLanguages)
-	a.registry.Register(sources.NewAnzManga())
+	a.registry.Register(a.anzmanga)
 	a.registry.Register(a.mangadex)
 	for _, feed := range settings.OPDSFeeds {
 		a.registry.Register(sources.NewOPDS(feed, a.cache))
@@ -475,15 +477,21 @@ func (a *App) ListDriveFolder(folderID string) ([]models.DriveEntry, error) {
 }
 
 func (a *App) resolveDriveCover(entry models.DriveEntry, title string) string {
-	// 1. Official manga cover via MangaDex (clean 2:3 HD cover, instant, no archive download)
+	// 1. AnzManga cover search (fast, reliable in Latam/ES networks)
+	if a.anzmanga != nil && strings.TrimSpace(title) != "" {
+		if res, err := a.anzmanga.Search(a.ctx, title, 1); err == nil && len(res) > 0 && res[0].CoverURL != "" {
+			return res[0].CoverURL
+		}
+	}
+	// 2. Drive image / PDF thumbnail / already cached CBZ first page
+	if cover := a.gdrive.FindCoverURL(a.ctx, entry); cover != "" {
+		return cover
+	}
+	// 3. Last fallback: MangaDex
 	if a.mangadex != nil && strings.TrimSpace(title) != "" {
 		if res, err := a.mangadex.Search(a.ctx, title, 1); err == nil && len(res) > 0 && res[0].CoverURL != "" {
 			return res[0].CoverURL
 		}
-	}
-	// 2. Fallback: image or thumbnail inside Google Drive
-	if cover := a.gdrive.FindCoverURL(a.ctx, entry); cover != "" {
-		return cover
 	}
 	return ""
 }
@@ -502,7 +510,23 @@ func (a *App) runPrefetchWorker(ctx context.Context) {
 						"current":   ch.Title,
 						"remaining": rem,
 					})
-					_, _ = a.gdrive.DownloadToCache(ctx, ch.PathOrID, ch.Format)
+					if cachedPath, err := a.gdrive.DownloadToCache(ctx, ch.PathOrID, ch.Format); err == nil {
+						// If this Drive manga still had no cover, use page 1 of the downloaded CBZ/ZIP!
+						if (ch.Format == "cbz" || ch.Format == "zip") && ch.MangaID != "" {
+							if pages, err := local.GetLocalPages(cachedPath, ch.Format); err == nil && len(pages) > 0 {
+								if items, err := a.store.ListLibraryItems(); err == nil {
+									for _, it := range items {
+										if it.ID == ch.MangaID && it.CoverURL == "" {
+											it.CoverURL = pages[0].URL
+											_ = a.store.UpsertLibraryItem(it)
+											wailsRuntime.EventsEmit(a.ctx, "library:updated")
+											break
+										}
+									}
+								}
+							}
+						}
+					}
 				}
 			}
 			left := a.prefetchQueued.Add(-1)

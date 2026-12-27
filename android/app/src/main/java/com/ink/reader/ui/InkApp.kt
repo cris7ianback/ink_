@@ -117,10 +117,11 @@ fun InkApp() {
     val db = remember { InkDatabase.get(context) }
     val localManager = remember { LocalLibraryManager(context) }
     val driveClient = remember { GoogleDriveClient(context, localManager) }
+    val anzmanga = remember { AnzMangaSource() }
     val mangadex = remember { MangaDexSource() }
     val registry = remember {
         SourceRegistry().apply {
-            register(AnzMangaSource())
+            register(anzmanga)
             register(mangadex)
         }
     }
@@ -232,8 +233,10 @@ fun InkApp() {
             for (e in entries) {
                 val title = e.name.substringBeforeLast('.')
                 val cover = runCatching {
-                    mangadex.search(title, 1).firstOrNull()?.coverUrl.orEmpty()
-                }.getOrDefault("").ifBlank { e.thumbnailUrl }
+                    anzmanga.search(title, 1).firstOrNull()?.coverUrl.orEmpty()
+                }.getOrDefault("")
+                    .ifBlank { e.thumbnailUrl }
+                    .ifBlank { runCatching { mangadex.search(title, 1).firstOrNull()?.coverUrl.orEmpty() }.getOrDefault("") }
                 if (cover.isNotBlank()) {
                     db.libraryDao().updateCover("gdrive_${e.id}", cover)
                 }

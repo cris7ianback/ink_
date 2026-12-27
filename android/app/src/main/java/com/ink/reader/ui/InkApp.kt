@@ -102,6 +102,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import kotlin.math.roundToInt
 
 private enum class StatusFilter(val label: String) {
@@ -237,15 +247,40 @@ fun InkApp() {
         scope.launch { snackbarHostState.showSnackbar(msg) }
     }
 
+    val coverHttp = remember { OkHttpClient() }
+    val coverJson = remember { Json { ignoreUnknownKeys = true } }
+
+    fun fetchAniListCoverUrl(title: String): String {
+        val q = title.trim()
+        if (q.isBlank()) return ""
+        return runCatching {
+            val payload = buildJsonObject {
+                put("query", "query (\$s: String) { Media(search: \$s, type: MANGA) { coverImage { large } } }")
+                putJsonObject("variables") { put("s", q) }
+            }.toString()
+            val req = Request.Builder()
+                .url("https://graphql.anilist.co")
+                .post(payload.toRequestBody("application/json".toMediaType()))
+                .header("Accept", "application/json")
+                .build()
+            coverHttp.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use ""
+                val root = coverJson.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                root["data"]?.jsonObject
+                    ?.get("Media")?.jsonObject
+                    ?.get("coverImage")?.jsonObject
+                    ?.get("large")?.jsonPrimitive?.content.orEmpty()
+            }
+        }.getOrDefault("")
+    }
+
     fun fetchDriveCoversAndPrefetchAsync(entries: List<DriveEntry>) {
         scope.launch(Dispatchers.IO) {
             for (e in entries) {
                 val title = e.name.substringBeforeLast('.')
-                val cover = runCatching {
-                    anzmanga.search(title, 1).firstOrNull()?.coverUrl.orEmpty()
-                }.getOrDefault("")
+                val cover = fetchAniListCoverUrl(title)
+                    .ifBlank { runCatching { anzmanga.search(title, 1).firstOrNull()?.coverUrl.orEmpty() }.getOrDefault("") }
                     .ifBlank { e.thumbnailUrl }
-                    .ifBlank { runCatching { mangadex.search(title, 1).firstOrNull()?.coverUrl.orEmpty() }.getOrDefault("") }
                 if (cover.isNotBlank()) {
                     db.libraryDao().updateCover("gdrive_${e.id}", cover)
                 }
@@ -267,7 +302,7 @@ fun InkApp() {
                         .getOrDefault(emptyList())
                     chs.firstOrNull()?.let { enqueueDrivePrefetch(it) }
                 }
-                delay(280)
+                delay(550)
             }
         }
     }

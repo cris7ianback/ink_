@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -476,22 +480,68 @@ func (a *App) ListDriveFolder(folderID string) ([]models.DriveEntry, error) {
 	return a.gdrive.ListFolder(a.ctx, folderID)
 }
 
+func fetchAniListCover(ctx context.Context, title string) string {
+	q := strings.TrimSpace(title)
+	if q == "" {
+		return ""
+	}
+	payload := map[string]any{
+		"query":     `query ($s: String) { Media(search: $s, type: MANGA) { coverImage { large } } }`,
+		"variables": map[string]string{"s": q},
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://graphql.anilist.co", bytes.NewReader(body))
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "InkMangaReader/0.1")
+
+	client := &http.Client{Timeout: 12 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ""
+	}
+	var out struct {
+		Data struct {
+			Media struct {
+				CoverImage struct {
+					Large string `json:"large"`
+				} `json:"coverImage"`
+			} `json:"Media"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return ""
+	}
+	if out.Data.Media.CoverImage.Large == "" {
+		return ""
+	}
+	return "/media/proxy?url=" + url.QueryEscape(out.Data.Media.CoverImage.Large)
+}
+
 func (a *App) resolveDriveCover(entry models.DriveEntry, title string) string {
-	// 1. AnzManga cover search (fast, reliable in Latam/ES networks)
+	// 1. AniList GraphQL (fast, clean HD covers for 99% of manga, works reliably worldwide)
+	if cover := fetchAniListCover(a.ctx, title); cover != "" {
+		return cover
+	}
+	// 2. AnzManga fallback
 	if a.anzmanga != nil && strings.TrimSpace(title) != "" {
 		if res, err := a.anzmanga.Search(a.ctx, title, 1); err == nil && len(res) > 0 && res[0].CoverURL != "" {
 			return res[0].CoverURL
 		}
 	}
-	// 2. Drive image / PDF thumbnail / already cached CBZ first page
+	// 3. Drive image / PDF thumbnail / cached CBZ first page
 	if cover := a.gdrive.FindCoverURL(a.ctx, entry); cover != "" {
 		return cover
-	}
-	// 3. Last fallback: MangaDex
-	if a.mangadex != nil && strings.TrimSpace(title) != "" {
-		if res, err := a.mangadex.Search(a.ctx, title, 1); err == nil && len(res) > 0 && res[0].CoverURL != "" {
-			return res[0].CoverURL
-		}
 	}
 	return ""
 }
@@ -604,7 +654,7 @@ func (a *App) fetchDriveCoversAsync(entries []models.DriveEntry) {
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() {
-					time.Sleep(280 * time.Millisecond)
+					time.Sleep(550 * time.Millisecond)
 					<-sem
 				}()
 

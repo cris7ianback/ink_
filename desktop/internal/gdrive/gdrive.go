@@ -430,13 +430,47 @@ func (c *Client) ListFolder(ctx context.Context, folderID string) ([]models.Driv
 	return entries, nil
 }
 
+type progressReader struct {
+	r          io.Reader
+	total      int64
+	read       int64
+	lastPct    int
+	onProgress func(int)
+}
+
+func (p *progressReader) Read(buf []byte) (int, error) {
+	n, err := p.r.Read(buf)
+	if n > 0 {
+		p.read += int64(n)
+		if p.onProgress != nil && p.total > 0 {
+			pct := int((p.read * 100) / p.total)
+			if pct > 100 {
+				pct = 100
+			}
+			if pct != p.lastPct && (pct-p.lastPct >= 3 || pct == 100) {
+				p.lastPct = pct
+				p.onProgress(pct)
+			}
+		}
+	}
+	return n, err
+}
+
 // DownloadToCache downloads a Drive file (cbz/zip/pdf/image) into the offline cache and returns its local path.
 func (c *Client) DownloadToCache(ctx context.Context, fileID, format string) (string, error) {
+	return c.DownloadToCacheWithProgress(ctx, fileID, format, nil)
+}
+
+// DownloadToCacheWithProgress downloads a Drive file to cache while reporting download percentage (0..100).
+func (c *Client) DownloadToCacheWithProgress(ctx context.Context, fileID, format string, onProgress func(int)) (string, error) {
 	ext := "." + format
 	if format == "" || format == "image" {
 		ext = ".img"
 	}
 	if path, ok := c.cache.Exists("gdrive", fileID, ext); ok {
+		if onProgress != nil {
+			onProgress(100)
+		}
 		return path, nil
 	}
 
@@ -458,7 +492,12 @@ func (c *Client) DownloadToCache(ctx context.Context, fileID, format string) (st
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("Drive download HTTP %d", resp.StatusCode)
 	}
-	return c.cache.WriteStream("gdrive", fileID, ext, resp.Body)
+	var src io.Reader = resp.Body
+	if onProgress != nil {
+		onProgress(1)
+		src = &progressReader{r: resp.Body, total: resp.ContentLength, onProgress: onProgress}
+	}
+	return c.cache.WriteStream("gdrive", fileID, ext, src)
 }
 
 // FindCoverURL looks for a cover image or PDF thumbnail inside a Drive entry (fast, no archive download).

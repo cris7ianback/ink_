@@ -50,7 +50,7 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
             <div class="prefetch-pill" [title]="prefetchStatus().current">
               <span class="prefetch-dot"></span>
               <span class="prefetch-text">↓ {{ prefetchStatus().current }}</span>
-              <span class="prefetch-count">{{ prefetchStatus().remaining }}</span>
+              <span class="prefetch-count">{{ prefetchStatus().percent }}%</span>
             </div>
           }
           <button class="btn theme-btn" (click)="toggleTheme()">
@@ -156,7 +156,12 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
                     @if (chapterUpdates()[item.id]; as upd) {
                       <span class="pill new-chapter-badge">+{{ upd.newCount }} NUEVO</span>
                     }
-                    @if (st.pct > 0) {
+                    @if (prefetchStatus().active && prefetchStatus().mangaId === item.id) {
+                      <span class="pill download-badge">↓ {{ prefetchStatus().percent }}%</span>
+                      <div class="progress-bar download-bar">
+                        <div class="progress-fill download-fill" [style.width.%]="prefetchStatus().percent"></div>
+                      </div>
+                    } @else if (st.pct > 0) {
                       <div class="progress-bar">
                         <div
                           class="progress-fill"
@@ -918,6 +923,24 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
       background: var(--success);
     }
 
+    .download-badge {
+      position: absolute;
+      right: 8px;
+      bottom: 10px;
+      background: rgba(37, 99, 235, 0.92);
+      color: #ffffff;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .download-bar {
+      height: 4px;
+    }
+
+    .download-fill {
+      background: #3b82f6;
+      transition: width 0.2s ease;
+    }
+
     .drive-card-overlay {
       position: absolute;
       right: 8px;
@@ -1304,9 +1327,11 @@ export class AppComponent implements OnInit {
   readonly progressMap = signal<Record<string, ReadingProgress>>({});
   readonly chapterUpdates = signal<Record<string, ChapterUpdate>>({});
   readonly checkingUpdates = signal(false);
-  readonly prefetchStatus = signal<{ active: boolean; current: string; remaining: number }>({
+  readonly prefetchStatus = signal<{ active: boolean; mangaId: string; current: string; percent: number; remaining: number }>({
     active: false,
+    mangaId: '',
     current: '',
+    percent: 0,
     remaining: 0,
   });
   readonly cacheStats = signal<CacheStats | null>(null);
@@ -1402,7 +1427,7 @@ export class AppComponent implements OnInit {
     });
     rt?.EventsOn?.('prefetch:status', (status: unknown) => {
       this.zone.run(() => {
-        const st = status as { active: boolean; current: string; remaining: number };
+        const st = status as { active: boolean; mangaId: string; current: string; percent: number; remaining: number };
         if (st) this.prefetchStatus.set(st);
       });
     });

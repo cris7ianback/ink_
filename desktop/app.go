@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"ink/internal/cache"
@@ -25,19 +24,19 @@ import (
 )
 
 type App struct {
-	ctx             context.Context
-	store           *db.Store
-	cache           *cache.Manager
-	gdrive          *gdrive.Client
-	registry        *sources.Registry
-	anzmanga        *sources.AnzMangaSource
-	mangadex        *sources.MangaDexSource
-	prefetchCh      chan models.Chapter
-	prefetchQueued  atomic.Int32
-	prefetchSeenMu  sync.Mutex
-	prefetchSeen    map[string]bool
-	driveChCacheMu  sync.RWMutex
-	driveChCache    map[string][]models.Chapter
+	ctx            context.Context
+	store          *db.Store
+	cache          *cache.Manager
+	gdrive         *gdrive.Client
+	registry       *sources.Registry
+	anzmanga       *sources.AnzMangaSource
+	mangadex       *sources.MangaDexSource
+	prefetchMu     sync.Mutex
+	prefetchCond   *sync.Cond
+	prefetchQueue  []models.Chapter
+	prefetchSeen   map[string]bool
+	driveChCacheMu sync.RWMutex
+	driveChCache   map[string][]models.Chapter
 }
 
 func NewApp() *App {
@@ -70,8 +69,9 @@ func (a *App) startup(ctx context.Context) {
 		a.registry.Register(sources.NewOPDS(feed, a.cache))
 	}
 
-	// Background offline prefetch queue (1 worker so it never slows down active reading)
-	a.prefetchCh = make(chan models.Chapter, 200)
+	// Priority background offline prefetch queue (1 worker; active manga jumps to front)
+	a.prefetchCond = sync.NewCond(&a.prefetchMu)
+	a.prefetchQueue = []models.Chapter{}
 	a.prefetchSeen = make(map[string]bool)
 	a.driveChCache = make(map[string][]models.Chapter)
 	go a.runPrefetchWorker(ctx)
@@ -249,13 +249,18 @@ func (a *App) GetChapters(item models.LibraryItem) ([]models.Chapter, error) {
 			cached, ok := a.driveChCache[item.PathOrID]
 			a.driveChCacheMu.RUnlock()
 			if ok && len(cached) > 0 {
-				// Refresh offline badges quickly without any Drive HTTP calls
+				// Refresh offline badges quickly and prioritize first 2 chapters of this manga
 				out := make([]models.Chapter, len(cached))
 				for i, c := range cached {
 					if c.Format != "folder" {
 						_, c.IsOffline = a.cache.Exists("gdrive", c.PathOrID, "."+c.Format)
 					}
 					out[i] = c
+				}
+				for i := len(out) - 1; i >= 0; i-- {
+					if i < 2 {
+						a.enqueueDrivePrefetch(out[i], true)
+					}
 				}
 				return out, nil
 			}
@@ -264,8 +269,8 @@ func (a *App) GetChapters(item models.LibraryItem) ([]models.Chapter, error) {
 				a.driveChCacheMu.Lock()
 				a.driveChCache[item.PathOrID] = chs
 				a.driveChCacheMu.Unlock()
-				for i := 0; i < len(chs) && i < 2; i++ {
-					a.enqueueDrivePrefetch(chs[i])
+				for i := min(len(chs), 2) - 1; i >= 0; i-- {
+					a.enqueueDrivePrefetch(chs[i], true)
 				}
 			}
 			return chs, err
@@ -625,31 +630,52 @@ func (a *App) resolveDriveCover(entry models.DriveEntry, title string) string {
 }
 
 func (a *App) runPrefetchWorker(ctx context.Context) {
+	go func() {
+		<-ctx.Done()
+		a.prefetchMu.Lock()
+		a.prefetchCond.Broadcast()
+		a.prefetchMu.Unlock()
+	}()
+
 	for {
-		select {
-		case <-ctx.Done():
+		a.prefetchMu.Lock()
+		for len(a.prefetchQueue) == 0 && ctx.Err() == nil {
+			a.prefetchCond.Wait()
+		}
+		if ctx.Err() != nil {
+			a.prefetchMu.Unlock()
 			return
-		case ch := <-a.prefetchCh:
-			if ch.SourceType == "gdrive" && ch.Format != "" && ch.Format != "folder" {
-				if _, already := a.cache.Exists("gdrive", ch.PathOrID, "."+ch.Format); !already {
-					rem := a.prefetchQueued.Load()
+		}
+		ch := a.prefetchQueue[0]
+		a.prefetchQueue = a.prefetchQueue[1:]
+		rem := len(a.prefetchQueue) + 1
+		a.prefetchMu.Unlock()
+
+		if ch.SourceType == "gdrive" && ch.Format != "" && ch.Format != "folder" {
+			if _, already := a.cache.Exists("gdrive", ch.PathOrID, "."+ch.Format); !already {
+				emit := func(pct int) {
+					a.prefetchMu.Lock()
+					left := len(a.prefetchQueue) + 1
+					a.prefetchMu.Unlock()
 					wailsRuntime.EventsEmit(a.ctx, "prefetch:status", map[string]any{
 						"active":    true,
+						"mangaId":   ch.MangaID,
 						"current":   ch.Title,
-						"remaining": rem,
+						"percent":   pct,
+						"remaining": left,
 					})
-					if cachedPath, err := a.gdrive.DownloadToCache(ctx, ch.PathOrID, ch.Format); err == nil {
-						// If this Drive manga still had no cover, use page 1 of the downloaded CBZ/ZIP!
-						if (ch.Format == "cbz" || ch.Format == "zip") && ch.MangaID != "" {
-							if pages, err := local.GetLocalPages(cachedPath, ch.Format); err == nil && len(pages) > 0 {
-								if items, err := a.store.ListLibraryItems(); err == nil {
-									for _, it := range items {
-										if it.ID == ch.MangaID && it.CoverURL == "" {
-											it.CoverURL = pages[0].URL
-											_ = a.store.UpsertLibraryItem(it)
-											wailsRuntime.EventsEmit(a.ctx, "library:updated")
-											break
-										}
+				}
+				emit(1)
+				if cachedPath, err := a.gdrive.DownloadToCacheWithProgress(ctx, ch.PathOrID, ch.Format, emit); err == nil {
+					if (ch.Format == "cbz" || ch.Format == "zip") && ch.MangaID != "" {
+						if pages, err := local.GetLocalPages(cachedPath, ch.Format); err == nil && len(pages) > 0 {
+							if items, err := a.store.ListLibraryItems(); err == nil {
+								for _, it := range items {
+									if it.ID == ch.MangaID && it.CoverURL == "" {
+										it.CoverURL = pages[0].URL
+										_ = a.store.UpsertLibraryItem(it)
+										wailsRuntime.EventsEmit(a.ctx, "library:updated")
+										break
 									}
 								}
 							}
@@ -657,39 +683,53 @@ func (a *App) runPrefetchWorker(ctx context.Context) {
 					}
 				}
 			}
-			left := a.prefetchQueued.Add(-1)
-			if left <= 0 {
-				a.prefetchQueued.Store(0)
-				wailsRuntime.EventsEmit(a.ctx, "prefetch:status", map[string]any{
-					"active":    false,
-					"current":   "",
-					"remaining": 0,
-				})
-			}
+		}
+
+		a.prefetchMu.Lock()
+		rem = len(a.prefetchQueue)
+		a.prefetchMu.Unlock()
+		if rem == 0 {
+			wailsRuntime.EventsEmit(a.ctx, "prefetch:status", map[string]any{
+				"active":    false,
+				"mangaId":   "",
+				"current":   "",
+				"percent":   0,
+				"remaining": 0,
+			})
 		}
 	}
 }
 
-func (a *App) enqueueDrivePrefetch(ch models.Chapter) {
-	if a.prefetchCh == nil || ch.SourceType != "gdrive" || ch.Format == "folder" || ch.Format == "" {
+func (a *App) enqueueDrivePrefetch(ch models.Chapter, highPriority bool) {
+	if a.prefetchCond == nil || ch.SourceType != "gdrive" || ch.Format == "folder" || ch.Format == "" {
 		return
 	}
 	if _, already := a.cache.Exists("gdrive", ch.PathOrID, "."+ch.Format); already {
 		return
 	}
-	a.prefetchSeenMu.Lock()
+	a.prefetchMu.Lock()
+	defer a.prefetchMu.Unlock()
+
 	if a.prefetchSeen[ch.PathOrID] {
-		a.prefetchSeenMu.Unlock()
+		if highPriority {
+			// Move existing queued item to the front of the priority queue
+			for i, existing := range a.prefetchQueue {
+				if existing.PathOrID == ch.PathOrID {
+					a.prefetchQueue = append(a.prefetchQueue[:i], a.prefetchQueue[i+1:]...)
+					a.prefetchQueue = append([]models.Chapter{ch}, a.prefetchQueue...)
+					break
+				}
+			}
+		}
 		return
 	}
 	a.prefetchSeen[ch.PathOrID] = true
-	a.prefetchSeenMu.Unlock()
-
-	select {
-	case a.prefetchCh <- ch:
-		a.prefetchQueued.Add(1)
-	default:
+	if highPriority {
+		a.prefetchQueue = append([]models.Chapter{ch}, a.prefetchQueue...)
+	} else {
+		a.prefetchQueue = append(a.prefetchQueue, ch)
 	}
+	a.prefetchCond.Signal()
 }
 
 func (a *App) prefetchDriveEntriesAsync(entries []models.DriveEntry) {
@@ -698,19 +738,19 @@ func (a *App) prefetchDriveEntriesAsync(entries []models.DriveEntry) {
 			if e.Format == "cbz" || e.Format == "zip" || e.Format == "pdf" {
 				a.enqueueDrivePrefetch(models.Chapter{
 					ID:         e.ID,
+					MangaID:    "gdrive_" + e.ID,
 					Title:      strings.TrimSuffix(e.Name, filepath.Ext(e.Name)),
 					SourceType: "gdrive",
 					SourceID:   "gdrive",
 					PathOrID:   e.ID,
 					Format:     e.Format,
-				})
+				}, false)
 				continue
 			}
 			if e.IsFolder {
 				chs, err := a.collectDriveChapters("gdrive_"+e.ID, e.ID, e.Name, 0)
 				if err == nil && len(chs) > 0 {
-					// Pre-download first chapter/volume of each manga so opening is instant
-					a.enqueueDrivePrefetch(chs[0])
+					a.enqueueDrivePrefetch(chs[0], false)
 				}
 			}
 		}

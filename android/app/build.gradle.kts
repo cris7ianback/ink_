@@ -16,6 +16,8 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        val gdriveSecret = System.getenv("GDRIVE_CLIENT_SECRET") ?: ""
+        buildConfigField("String", "GDRIVE_CLIENT_SECRET", "\"$gdriveSecret\"")
     }
 
     buildTypes {
@@ -43,6 +45,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

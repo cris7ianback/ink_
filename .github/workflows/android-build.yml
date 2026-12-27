@@ -35,6 +35,8 @@ jobs:
 
       - name: Build Debug APK
         working-directory: android
+        env:
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
         run: gradle assembleDebug --stacktrace
 
       - name: Rename APK for direct download

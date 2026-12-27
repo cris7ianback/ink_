@@ -4,11 +4,15 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.util.Base64
+import com.ink.reader.BuildConfig
 import com.ink.reader.data.local.LocalLibraryManager
 import com.ink.reader.data.model.Chapter
 import com.ink.reader.data.model.DriveEntry
 import com.ink.reader.data.model.PageItem
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -51,12 +55,14 @@ class GoogleDriveClient(
         private const val DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
     }
 
+    private val oauthScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     var clientId: String
         get() = prefs.getString("client_id", "").orEmpty().ifBlank { DEFAULT_CLIENT_ID }
         set(value) = prefs.edit().putString("client_id", value.trim()).apply()
 
     var clientSecret: String
-        get() = prefs.getString("client_secret", "").orEmpty()
+        get() = prefs.getString("client_secret", "").orEmpty().ifBlank { BuildConfig.GDRIVE_CLIENT_SECRET }
         set(value) = prefs.edit().putString("client_secret", value.trim()).apply()
 
     var rootFolderId: String
@@ -92,7 +98,7 @@ class GoogleDriveClient(
     /**
      * 1-click OAuth 2.0 PKCE loopback flow using the system browser on Android.
      */
-    suspend fun authorizeWithBrowser(): Unit = withContext(Dispatchers.IO) {
+    suspend fun authorizeWithBrowser(): Unit = oauthScope.async {
         val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val verifier = Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         val challenge = Base64.encodeToString(
@@ -140,9 +146,9 @@ class GoogleDriveClient(
                 }
 
                 val html = if (authError != null) {
-                    "<html><body style='background:#0a0a0a;color:#fff;font-family:sans-serif;text-align:center;padding:48px'><h2>Error OAuth: $authError</h2></body></html>"
+                    "<html><body style='background:#0a0a0a;color:#fff;font-family:sans-serif;text-align:center;padding:48px'><h2>Error OAuth: $authError</h2><p><a href='ink://oauth-done' style='color:#fff'>Volver a Ink</a></p></body></html>"
                 } else {
-                    "<html><body style='background:#0a0a0a;color:#fff;font-family:sans-serif;text-align:center;padding:48px'><h2>Ink conectado a Google Drive</h2><p>Ya puedes volver a la app.</p></body></html>"
+                    "<html><head><meta http-equiv='refresh' content='0;url=ink://oauth-done'/></head><body style='background:#0a0a0a;color:#fff;font-family:sans-serif;text-align:center;padding:48px'><h2>Ink conectado a Google Drive</h2><p><a href='ink://oauth-done' style='color:#fff'>Volver a Ink</a></p></body></html>"
                 }
                 val httpResp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Length: ${html.toByteArray().size}\r\nConnection: close\r\n\r\n$html"
                 socket.getOutputStream().write(httpResp.toByteArray())
@@ -163,7 +169,7 @@ class GoogleDriveClient(
 
             exchangeToken(form)
         }
-    }
+    }.await()
 
     private fun exchangeToken(form: FormBody) {
         val req = Request.Builder().url(TOKEN_ENDPOINT).post(form).build()

@@ -306,14 +306,24 @@ class GoogleDriveClient(
         isContainer to if (isContainer) subfolders else children
     }
 
+    private val chapterCache = mutableMapOf<String, List<Chapter>>()
+
     suspend fun collectChapters(
         mangaId: String,
         folderId: String,
         prefix: String = "",
         depth: Int = 0
     ): List<Chapter> = withContext(Dispatchers.IO) {
+        if (depth == 0) {
+            chapterCache[folderId]?.let { cached ->
+                return@withContext cached.map { ch ->
+                    if (ch.format != "folder") ch.copy(isOffline = isCached(ch.pathOrId, ch.format)) else ch
+                }
+            }
+        }
         val entries = listFolder(folderId)
         val chapters = mutableListOf<Chapter>()
+        val subfolders = mutableListOf<DriveEntry>()
         var imageCount = 0
 
         for (e in entries) {
@@ -336,9 +346,35 @@ class GoogleDriveClient(
                         isOffline = e.isCached
                     )
                 )
-            } else if (e.isFolder && depth < 2) {
-                val sub = runCatching { collectChapters(mangaId, e.id, label, depth + 1) }.getOrDefault(emptyList())
-                chapters.addAll(sub)
+            } else if (e.isFolder) {
+                subfolders.add(e)
+            }
+        }
+
+        if (subfolders.isNotEmpty() && depth < 2) {
+            val sample = runCatching { listFolder(subfolders.first().id) }.getOrDefault(emptyList())
+            val hasNested = sample.any { it.isFolder || it.format == "cbz" || it.format == "zip" || it.format == "pdf" }
+            if (!hasNested) {
+                subfolders.forEach { sf ->
+                    val label = if (prefix.isBlank()) sf.name else "$prefix / ${sf.name}"
+                    chapters.add(
+                        Chapter(
+                            id = sf.id,
+                            mangaId = mangaId,
+                            title = label,
+                            sourceType = "gdrive",
+                            sourceId = "gdrive",
+                            pathOrId = sf.id,
+                            format = "folder"
+                        )
+                    )
+                }
+            } else {
+                subfolders.forEach { sf ->
+                    val label = if (prefix.isBlank()) sf.name else "$prefix / ${sf.name}"
+                    val sub = runCatching { collectChapters(mangaId, sf.id, label, depth + 1) }.getOrDefault(emptyList())
+                    chapters.addAll(sub)
+                }
             }
         }
 
@@ -357,7 +393,9 @@ class GoogleDriveClient(
                 )
             )
         }
-        chapters.mapIndexed { idx, ch -> ch.copy(number = (idx + 1).toDouble()) }
+        val numbered = chapters.mapIndexed { idx, ch -> ch.copy(number = (idx + 1).toDouble()) }
+        if (depth == 0) chapterCache[folderId] = numbered
+        numbered
     }
 
     suspend fun downloadToOfflineCache(fileId: String, format: String): File = withContext(Dispatchers.IO) {

@@ -36,6 +36,8 @@ type App struct {
 	prefetchQueued  atomic.Int32
 	prefetchSeenMu  sync.Mutex
 	prefetchSeen    map[string]bool
+	driveChCacheMu  sync.RWMutex
+	driveChCache    map[string][]models.Chapter
 }
 
 func NewApp() *App {
@@ -71,6 +73,7 @@ func (a *App) startup(ctx context.Context) {
 	// Background offline prefetch queue (1 worker so it never slows down active reading)
 	a.prefetchCh = make(chan models.Chapter, 200)
 	a.prefetchSeen = make(map[string]bool)
+	a.driveChCache = make(map[string][]models.Chapter)
 	go a.runPrefetchWorker(ctx)
 
 	// Background checker for new chapters every 30 minutes
@@ -242,8 +245,25 @@ func (a *App) GetChapters(item models.LibraryItem) ([]models.Chapter, error) {
 		return local.ListChapters(item.ID, item.PathOrID)
 	case "gdrive":
 		if item.Format == "folder" {
+			a.driveChCacheMu.RLock()
+			cached, ok := a.driveChCache[item.PathOrID]
+			a.driveChCacheMu.RUnlock()
+			if ok && len(cached) > 0 {
+				// Refresh offline badges quickly without any Drive HTTP calls
+				out := make([]models.Chapter, len(cached))
+				for i, c := range cached {
+					if c.Format != "folder" {
+						_, c.IsOffline = a.cache.Exists("gdrive", c.PathOrID, "."+c.Format)
+					}
+					out[i] = c
+				}
+				return out, nil
+			}
 			chs, err := a.collectDriveChapters(item.ID, item.PathOrID, "", 0)
 			if err == nil {
+				a.driveChCacheMu.Lock()
+				a.driveChCache[item.PathOrID] = chs
+				a.driveChCacheMu.Unlock()
 				for i := 0; i < len(chs) && i < 2; i++ {
 					a.enqueueDrivePrefetch(chs[i])
 				}
@@ -278,6 +298,7 @@ func (a *App) collectDriveChapters(mangaID, folderID, prefix string, depth int) 
 	}
 
 	chapters := []models.Chapter{}
+	subfolders := []models.DriveEntry{}
 	imageCount := 0
 
 	for _, e := range entries {
@@ -290,7 +311,6 @@ func (a *App) collectDriveChapters(mangaID, folderID, prefix string, depth int) 
 		if prefix != "" {
 			label = prefix + " / " + cleanName
 		}
-
 		if e.Format == "cbz" || e.Format == "zip" || e.Format == "pdf" {
 			chapters = append(chapters, models.Chapter{
 				ID:         e.ID,
@@ -302,10 +322,68 @@ func (a *App) collectDriveChapters(mangaID, folderID, prefix string, depth int) 
 				Format:     e.Format,
 				IsOffline:  e.IsCached,
 			})
-		} else if e.IsFolder && depth < 2 {
-			sub, err := a.collectDriveChapters(mangaID, e.ID, label, depth+1)
-			if err == nil && len(sub) > 0 {
-				chapters = append(chapters, sub...)
+		} else if e.IsFolder {
+			subfolders = append(subfolders, e)
+		}
+	}
+
+	if len(subfolders) > 0 && depth < 2 {
+		// Fast check on first subfolder: if it holds loose page images directly,
+		// then every sibling subfolder is already a chapter -> zero extra HTTP calls!
+		sample, _ := a.gdrive.ListFolder(a.ctx, subfolders[0].ID)
+		sampleHasNested := false
+		for _, s := range sample {
+			if s.IsFolder || s.Format == "cbz" || s.Format == "zip" || s.Format == "pdf" {
+				sampleHasNested = true
+				break
+			}
+		}
+
+		if !sampleHasNested {
+			for _, sf := range subfolders {
+				label := sf.Name
+				if prefix != "" {
+					label = prefix + " / " + sf.Name
+				}
+				chapters = append(chapters, models.Chapter{
+					ID:         sf.ID,
+					MangaID:    mangaID,
+					Title:      label,
+					SourceType: "gdrive",
+					SourceID:   "gdrive",
+					PathOrID:   sf.ID,
+					Format:     "folder",
+				})
+			}
+		} else {
+			// Nested volumes/archives: expand subfolders concurrently (8 workers)
+			type subRes struct {
+				idx int
+				chs []models.Chapter
+			}
+			results := make([][]models.Chapter, len(subfolders))
+			sem := make(chan struct{}, 8)
+			var wg sync.WaitGroup
+			for i, sf := range subfolders {
+				idx := i
+				entry := sf
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					sem <- struct{}{}
+					defer func() { <-sem }()
+					label := entry.Name
+					if prefix != "" {
+						label = prefix + " / " + entry.Name
+					}
+					if sub, err := a.collectDriveChapters(mangaID, entry.ID, label, depth+1); err == nil {
+						results[idx] = sub
+					}
+				}()
+			}
+			wg.Wait()
+			for _, r := range results {
+				chapters = append(chapters, r...)
 			}
 		}
 	}

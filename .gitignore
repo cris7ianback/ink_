@@ -1,0 +1,33 @@
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# Desktop (Wails + Angular)
+desktop/build/bin/
+desktop/frontend/node_modules/
+desktop/frontend/dist/
+desktop/frontend/.angular/
+desktop/frontend/wailsjs/
+*.exe
+*.db
+*.db-wal
+*.db-shm
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Secrets & local env
+.env
+.env.local
+credentials.json
+token.json

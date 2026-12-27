@@ -1,0 +1,1689 @@
+import { Component, NgZone, OnInit, computed, signal } from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import {
+  AppSettings,
+  CacheStats,
+  Chapter,
+  ChapterUpdate,
+  DriveEntry,
+  LibraryItem,
+  MangaSearchResult,
+  ReadingProgress,
+  SourceInfo,
+} from './models/ink.models';
+import { WailsService } from './services/wails.service';
+import { ReaderComponent } from './components/reader/reader.component';
+
+type Tab = 'library' | 'explore' | 'drive' | 'settings';
+
+@Component({
+  selector: 'ink-root',
+  standalone: true,
+  imports: [CommonModule, FormsModule, ReaderComponent],
+  template: `
+    <div class="app-layout">
+      <!-- Sidebar -->
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-dot"></div>
+          <span class="brand-name">Ink</span>
+        </div>
+
+        <nav class="nav">
+          <button [class.active]="tab() === 'library'" (click)="switchTab('library')">
+            Biblioteca
+          </button>
+          <button [class.active]="tab() === 'explore'" (click)="switchTab('explore')">
+            Fuentes
+          </button>
+          <button [class.active]="tab() === 'drive'" (click)="switchTab('drive')">
+            Google Drive
+          </button>
+          <button [class.active]="tab() === 'settings'" (click)="switchTab('settings')">
+            Ajustes
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          @if (prefetchStatus().active) {
+            <div class="prefetch-pill" [title]="prefetchStatus().current">
+              <span class="prefetch-dot"></span>
+              <span class="prefetch-text">↓ {{ prefetchStatus().current }}</span>
+              <span class="prefetch-count">{{ prefetchStatus().remaining }}</span>
+            </div>
+          }
+          <button class="btn theme-btn" (click)="toggleTheme()">
+            {{ settings().theme === 'dark' ? '☀ Modo claro' : '☾ Modo oscuro' }}
+          </button>
+        </div>
+      </aside>
+
+      <!-- Main content -->
+      <main class="content">
+        @if (toast()) {
+          <div class="toast">{{ toast() }}</div>
+        }
+
+        <!-- LIBRARY TAB -->
+        @if (tab() === 'library') {
+          <header class="page-header">
+            <div>
+              <h1>Biblioteca</h1>
+              <p class="subtitle">{{ library().length }} títulos disponibles</p>
+            </div>
+            <div class="header-actions">
+              <div class="segmented status-filter">
+                <button [class.active]="statusFilter() === 'all'" (click)="statusFilter.set('all')">Todos</button>
+                <button [class.active]="statusFilter() === 'reading'" (click)="statusFilter.set('reading')">Leyendo</button>
+                <button [class.active]="statusFilter() === 'unread'" (click)="statusFilter.set('unread')">Sin leer</button>
+                <button [class.active]="statusFilter() === 'done'" (click)="statusFilter.set('done')">Finalizados</button>
+              </div>
+              <input
+                class="input search-input"
+                type="search"
+                placeholder="Filtrar biblioteca..."
+                [ngModel]="libraryFilter()"
+                (ngModelChange)="libraryFilter.set($event)" />
+              <button class="btn" (click)="addLocalFolder()">+ Carpeta</button>
+              <button class="btn" (click)="openLocalFile()">+ Archivo</button>
+              <button class="btn" (click)="checkNewChapters()" [disabled]="checkingUpdates()">
+                {{ checkingUpdates() ? 'Buscando...' : '🔔 Nuevos' }}
+              </button>
+              <button class="btn btn-primary" (click)="rescanLocal()">↻ Escanear</button>
+            </div>
+          </header>
+
+          @if (filteredLibrary().length === 0) {
+            <div class="empty-state">
+              <div class="empty-mark">Ink</div>
+              <h2>Tu biblioteca está vacía</h2>
+              <p>Agrega una carpeta local (imágenes, .cbz, .zip, .pdf), conecta Google Drive o explora MangaDex y OPDS.</p>
+              <div class="empty-actions">
+                <button class="btn btn-primary" (click)="addLocalFolder()">Añadir carpeta local</button>
+                <button class="btn" (click)="switchTab('explore')">Explorar fuentes</button>
+              </div>
+            </div>
+          } @else {
+            <div class="manga-grid">
+              @for (item of filteredLibrary(); track item.id) {
+                <article class="manga-card" (click)="openMangaDetail(item)">
+                  <div class="cover-wrap">
+                    @if (item.coverUrl) {
+                      <img [src]="item.coverUrl" [alt]="item.title" loading="lazy" />
+                    } @else {
+                      <div class="cover-placeholder">{{ item.format.toUpperCase() }}</div>
+                    }
+                    <span class="pill cover-badge">{{ item.sourceType }}</span>
+                    @let st = getReadStatus(item);
+                    <span
+                      class="pill status-badge"
+                      [class.status-done]="st.kind === 'done'"
+                      [class.status-reading]="st.kind === 'reading'"
+                      [class.status-unread]="st.kind === 'unread'">
+                      {{ st.label }}
+                    </span>
+                    @if (chapterUpdates()[item.id]; as upd) {
+                      <span class="pill new-chapter-badge">+{{ upd.newCount }} NUEVO</span>
+                    }
+                    @if (st.pct > 0) {
+                      <div class="progress-bar">
+                        <div
+                          class="progress-fill"
+                          [class.done]="st.kind === 'done'"
+                          [style.width.%]="st.pct">
+                        </div>
+                      </div>
+                    }
+                  </div>
+                  <div class="card-meta">
+                    <div class="card-title" [title]="item.title">{{ item.title }}</div>
+                    @if (progressMap()[item.id]; as prog) {
+                      <div class="card-sub">
+                        {{ prog.chapterTitle }} · {{ st.label }}
+                      </div>
+                    } @else {
+                      <div class="card-sub">Sin leer · {{ item.format.toUpperCase() }}</div>
+                    }
+                  </div>
+                </article>
+              }
+            </div>
+          }
+        }
+
+        <!-- EXPLORE SOURCES TAB -->
+        @if (tab() === 'explore') {
+          <header class="page-header">
+            <div>
+              <h1>Fuentes</h1>
+              <p class="subtitle">Motor modular MangaSource · MangaDex y OPDS</p>
+            </div>
+            <div class="header-actions">
+              <select
+                class="input source-select"
+                [ngModel]="selectedSourceId()"
+                (ngModelChange)="onSelectSource($event)">
+                @for (src of sources(); track src.id) {
+                  <option [value]="src.id">{{ src.name }} ({{ src.type.toUpperCase() }})</option>
+                }
+              </select>
+              <input
+                class="input search-input"
+                type="search"
+                placeholder="Buscar manga..."
+                [ngModel]="searchQuery()"
+                (ngModelChange)="searchQuery.set($event)"
+                (keyup.enter)="runSearch()" />
+              <button class="btn btn-primary" (click)="runSearch()" [disabled]="searching()">
+                {{ searching() ? 'Buscando...' : 'Buscar' }}
+              </button>
+            </div>
+          </header>
+
+          @if (searchResults().length === 0 && !searching()) {
+            <div class="empty-state">
+              <p>Escribe un título o presiona Buscar para ver los populares en la fuente seleccionada.</p>
+            </div>
+          } @else {
+            <div class="manga-grid">
+              @for (res of searchResults(); track res.id) {
+                <article class="manga-card" (click)="openRemoteManga(res)">
+                  <div class="cover-wrap">
+                    @if (res.coverUrl) {
+                      <img [src]="res.coverUrl" [alt]="res.title" loading="lazy" />
+                    } @else {
+                      <div class="cover-placeholder">{{ res.sourceType.toUpperCase() }}</div>
+                    }
+                    <span class="pill cover-badge">{{ res.sourceType }}</span>
+                  </div>
+                  <div class="card-meta">
+                    <div class="card-title" [title]="res.title">{{ res.title }}</div>
+                    <div class="card-sub">{{ res.author || res.status || res.sourceType }}</div>
+                  </div>
+                </article>
+              }
+            </div>
+          }
+        }
+
+        <!-- GOOGLE DRIVE TAB -->
+        @if (tab() === 'drive') {
+          <header class="page-header">
+            <div>
+              <h1>Google Drive</h1>
+              <p class="subtitle">Navega carpetas y lee directo con caché offline automático</p>
+            </div>
+            <div class="header-actions">
+              @if (settings().gdriveConnected) {
+                @if (driveImageCount() > 0) {
+                  <button class="btn btn-primary" (click)="readCurrentDriveFolder()">
+                    ▶ Leer carpeta ({{ driveImageCount() }} págs)
+                  </button>
+                }
+                @if (currentDriveFolderId() !== 'root' && driveEntries().length > 0 && driveImageCount() === 0) {
+                  <button class="btn btn-primary" (click)="importCurrentDriveFolder()" [disabled]="importingDrive()">
+                    {{ importingDrive() ? 'Importando portadas...' : '+ Importar todos a Biblioteca' }}
+                  </button>
+                }
+                @if (currentDriveFolderId() !== 'root') {
+                  <button class="btn" (click)="pinCurrentDriveFolderAsHome()">
+                    ★ Fijar carpeta de mangas
+                  </button>
+                }
+                <button class="btn" (click)="loadDriveFolder(currentDriveFolderId())">↻ Actualizar</button>
+                <button class="btn btn-danger" (click)="disconnectDrive()">Desconectar</button>
+              } @else {
+                <button class="btn btn-primary" (click)="connectDrive()" [disabled]="connectingDrive()">
+                  {{ connectingDrive() ? 'Conectando...' : 'Conectar con Google Drive' }}
+                </button>
+              }
+            </div>
+          </header>
+
+          @if (!settings().gdriveConnected) {
+            <div class="drive-setup-card">
+              <div class="drive-setup-head">
+                <h2>Conecta tu Google Drive</h2>
+                <p class="subtitle">
+                  Inicia sesión con tu cuenta de Google, elige tu carpeta de mangas y lee tus .cbz, .zip, .pdf o imágenes con caché offline.
+                </p>
+              </div>
+
+              <button class="btn btn-primary drive-cta" (click)="connectDrive()" [disabled]="connectingDrive()">
+                {{ connectingDrive() ? 'Esperando permiso en tu navegador...' : 'Conectar con Google Drive' }}
+              </button>
+            </div>
+          } @else {
+            <div class="breadcrumbs">
+              @for (crumb of driveBreadcrumbs(); track crumb.id; let idx = $index) {
+                <button class="btn btn-ghost crumb-btn" (click)="navigateBreadcrumb(idx)">
+                  {{ crumb.name }}
+                </button>
+                @if (idx < driveBreadcrumbs().length - 1) {
+                  <span class="crumb-sep">/</span>
+                }
+              }
+            </div>
+
+            <div class="manga-grid">
+              @for (entry of driveEntries(); track entry.id) {
+                <article class="manga-card" (click)="openDriveEntry(entry)">
+                  <div class="cover-wrap">
+                    @if (driveEntryPreview(entry); as previewUrl) {
+                      <img [src]="previewUrl" [alt]="entry.name" loading="lazy" />
+                    } @else {
+                      <div class="cover-placeholder">
+                        {{ entry.isFolder ? 'CARPETA' : entry.format.toUpperCase() }}
+                      </div>
+                    }
+                    <span class="pill cover-badge">{{ entry.isFolder ? 'DIR' : entry.format }}</span>
+                    @if (entry.isCached) {
+                      <span class="pill status-badge status-done">Offline</span>
+                    }
+                    <div class="drive-card-overlay" (click)="$event.stopPropagation()">
+                      @if (!entry.isFolder && entry.format !== 'image') {
+                        <button class="btn mini-card-btn" (click)="pinDriveOffline(entry)" title="Guardar offline">
+                          {{ entry.isCached ? '✓' : '↓' }}
+                        </button>
+                      }
+                      <button class="btn mini-card-btn" (click)="saveDriveToLibrary(entry)" title="Añadir a Biblioteca">
+                        + Bib
+                      </button>
+                    </div>
+                  </div>
+                  <div class="card-meta">
+                    <div class="card-title" [title]="entry.name">{{ entry.name }}</div>
+                    <div class="card-sub">{{ entry.isFolder ? 'Abrir carpeta' : entry.format.toUpperCase() }}</div>
+                  </div>
+                </article>
+              }
+            </div>
+          }
+        }
+
+        <!-- SETTINGS TAB -->
+        @if (tab() === 'settings') {
+          <header class="page-header">
+            <div>
+              <h1>Ajustes</h1>
+              <p class="subtitle">Preferencias de lectura, fuentes OPDS y Google Drive</p>
+            </div>
+            <button class="btn btn-primary" (click)="persistSettings()">Guardar cambios</button>
+          </header>
+
+          <div class="settings-grid">
+            <section class="settings-card">
+              <h3>Apariencia y Lectura</h3>
+              <label class="field">
+                <span>Tema</span>
+                <select class="input" [(ngModel)]="settingsForm.theme" (ngModelChange)="applyTheme($event)">
+                  <option value="dark">Oscuro (Ink)</option>
+                  <option value="light">Claro</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Modo de lectura por defecto</span>
+                <select class="input" [(ngModel)]="settingsForm.defaultReadingMode">
+                  <option value="webtoon">Cascada (Webtoon)</option>
+                  <option value="rtl">Página a página (Japonés RTL)</option>
+                  <option value="ltr">Página a página (Occidental LTR)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Zoom por defecto</span>
+                <select class="input" [(ngModel)]="settingsForm.defaultZoomMode">
+                  <option value="fit-width">Ajustar al ancho</option>
+                  <option value="fit-height">Ajustar al alto</option>
+                  <option value="original">Tamaño original (1:1)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Idiomas MangaDex (separados por coma)</span>
+                <input class="input" [(ngModel)]="mangadexLangInput" placeholder="es, es-la, en" />
+              </label>
+            </section>
+
+            <section class="settings-card">
+              <h3>Google Drive OAuth</h3>
+              <p class="card-desc">Usa un Client ID de tipo Desktop App desde Google Cloud Console (Drive API v3).</p>
+              <label class="field">
+                <span>Client ID</span>
+                <input class="input" [(ngModel)]="settingsForm.gdriveClientId" placeholder="xxxx.apps.googleusercontent.com" />
+              </label>
+              <label class="field">
+                <span>Client Secret (opcional)</span>
+                <input class="input" type="password" [(ngModel)]="settingsForm.gdriveClientSecret" placeholder="Opcional para PKCE" />
+              </label>
+            </section>
+
+            <section class="settings-card">
+              <h3>Servidores OPDS</h3>
+              <div class="opds-form">
+                <input class="input" [(ngModel)]="newOpdsName" placeholder="Nombre (ej. Komga / Kavita)" />
+                <input class="input" [(ngModel)]="newOpdsUrl" placeholder="URL del feed OPDS (http://.../opds/v1.2/catalog)" />
+                <div class="opds-creds">
+                  <input class="input" [(ngModel)]="newOpdsUser" placeholder="Usuario (opcional)" />
+                  <input class="input" type="password" [(ngModel)]="newOpdsPass" placeholder="Contraseña (opcional)" />
+                </div>
+                <button class="btn" (click)="addOpds()">+ Añadir servidor OPDS</button>
+              </div>
+              <div class="mini-list">
+                @for (feed of settingsForm.opdsFeeds; track feed.id) {
+                  <div class="mini-row">
+                    <span>{{ feed.name }} <small>({{ feed.url }})</small></span>
+                    <button class="btn btn-danger" (click)="removeOpds(feed.id)">Quitar</button>
+                  </div>
+                }
+              </div>
+            </section>
+
+            <section class="settings-card">
+              <h3>Carpetas locales & Caché Offline</h3>
+              <div class="mini-list">
+                @for (folder of settingsForm.localFolders; track folder) {
+                  <div class="mini-row">
+                    <span class="mono">{{ folder }}</span>
+                    <button class="btn btn-danger" (click)="removeLocalFolder(folder)">Quitar</button>
+                  </div>
+                }
+              </div>
+              @if (cacheStats(); as st) {
+                <div class="cache-box">
+                  <span>{{ st.totalFiles }} archivos · {{ formatBytes(st.totalBytes) }}</span>
+                  <button class="btn btn-danger" (click)="clearCache()">Limpiar caché</button>
+                </div>
+              }
+            </section>
+          </div>
+        }
+      </main>
+
+      <!-- DETAIL / CHAPTERS DRAWER -->
+      @if (selectedManga(); as manga) {
+        <div class="modal-backdrop" (click)="closeDetail()">
+          <div class="detail-drawer" (click)="$event.stopPropagation()">
+            <div class="detail-header">
+              <div class="detail-cover">
+                @if (manga.coverUrl) {
+                  <img [src]="manga.coverUrl" [alt]="manga.title" />
+                } @else {
+                  <div class="cover-placeholder">{{ manga.format.toUpperCase() }}</div>
+                }
+              </div>
+              <div class="detail-info">
+                <span class="pill">{{ manga.sourceType }} · {{ manga.format }}</span>
+                <h2>{{ manga.title }}</h2>
+                @if (manga.author) {
+                  <p class="subtitle">{{ manga.author }}</p>
+                }
+                @if (manga.description) {
+                  <p class="detail-desc">{{ manga.description }}</p>
+                }
+                <div class="detail-actions">
+                  @if (chapters().length > 0) {
+                    <button class="btn btn-primary" (click)="startReading(manga)">
+                      {{ progressMap()[manga.id] ? 'Continuar leyendo' : 'Empezar a leer' }}
+                    </button>
+                  }
+                  @if (getReadStatus(manga).kind !== 'done') {
+                    <button class="btn" (click)="markAsFinished(manga)">✓ Finalizado</button>
+                  }
+                  <button class="btn" (click)="saveToLibrary(manga)">+ Guardar en biblioteca</button>
+                  @if (isInLibrary(manga.id)) {
+                    <button class="btn btn-danger" (click)="deleteFromLibrary(manga.id)">Quitar</button>
+                  }
+                </div>
+              </div>
+            </div>
+
+            <div class="chapters-section">
+              <h3>Capítulos ({{ chapters().length }})</h3>
+              @if (loadingChapters()) {
+                <p class="subtitle">Cargando capítulos...</p>
+              } @else {
+                <div class="list-stack">
+                  @for (ch of chapters(); track ch.id) {
+                    <div class="list-row clickable" (click)="openChapter(manga, ch)">
+                      <div class="row-main">
+                        <span class="row-title">{{ ch.title }}</span>
+                        @if (ch.language) {
+                          <span class="pill">{{ ch.language }}</span>
+                        }
+                        @if (ch.isOffline) {
+                          <span class="pill offline-pill">Offline</span>
+                        }
+                      </div>
+                      <span class="subtitle">
+                        {{ ch.pageCount > 0 ? ch.pageCount + ' págs' : ch.format.toUpperCase() }}
+                      </span>
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+          </div>
+        </div>
+      }
+
+      <!-- READER OVERLAY -->
+      @if (activeReader(); as reader) {
+        <ink-reader
+          [manga]="reader.manga"
+          [chapter]="reader.chapter"
+          [chapters]="chapters()"
+          [defaultReadingMode]="settings().defaultReadingMode"
+          [defaultZoomMode]="settings().defaultZoomMode"
+          (chapterSelected)="openChapter(reader.manga, $event)"
+          (closed)="onReaderClosed()">
+        </ink-reader>
+      }
+    </div>
+  `,
+  styles: [`
+    .app-layout {
+      display: grid;
+      grid-template-columns: 220px 1fr;
+      height: 100vh;
+      background: var(--bg);
+    }
+
+    .sidebar {
+      border-right: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      padding: 20px 14px;
+      gap: 20px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 4px 10px;
+    }
+
+    .brand-dot {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--accent);
+    }
+
+    .brand-name {
+      font-size: 18px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+    }
+
+    .nav {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex: 1;
+    }
+
+    .nav button {
+      text-align: left;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+
+    .nav button:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+
+    .nav button.active {
+      background: var(--accent);
+      color: var(--accent-text);
+    }
+
+    .theme-btn {
+      width: 100%;
+      justify-content: center;
+    }
+
+    .sidebar-footer {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .prefetch-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 10px;
+      border-radius: 10px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .prefetch-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--success);
+      flex-shrink: 0;
+    }
+
+    .prefetch-text {
+      flex: 1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .prefetch-count {
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .content {
+      overflow-y: auto;
+      padding: 28px 32px;
+      position: relative;
+    }
+
+    .page-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 24px;
+      flex-wrap: wrap;
+    }
+
+    .page-header h1 {
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .subtitle {
+      font-size: 13px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .search-input {
+      width: 220px;
+    }
+
+    .source-select {
+      width: 200px;
+    }
+
+    .manga-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+      gap: 20px;
+    }
+
+    .manga-card {
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: transform 0.15s ease;
+    }
+
+    .manga-card:hover {
+      transform: translateY(-2px);
+    }
+
+    .cover-wrap {
+      position: relative;
+      aspect-ratio: 2 / 3;
+      border-radius: 12px;
+      overflow: hidden;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .cover-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .cover-placeholder {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+    }
+
+    .cover-badge {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      background: var(--overlay);
+      color: var(--text);
+    }
+
+    .status-badge {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      background: var(--overlay);
+      color: var(--text-muted);
+    }
+
+    .status-badge.status-reading {
+      color: var(--text);
+    }
+
+    .status-badge.status-done {
+      background: rgba(34, 197, 94, 0.9);
+      color: #052e16;
+    }
+
+    .new-chapter-badge {
+      position: absolute;
+      left: 8px;
+      bottom: 10px;
+      background: #2563eb;
+      color: #ffffff;
+    }
+
+    .status-filter {
+      display: inline-flex;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 2px;
+    }
+
+    .status-filter button {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .status-filter button.active {
+      background: var(--accent);
+      color: var(--accent-text);
+    }
+
+    .progress-bar {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 3px;
+      background: rgba(255, 255, 255, 0.15);
+    }
+
+    .progress-fill {
+      height: 100%;
+      background: var(--accent);
+    }
+
+    .progress-fill.done {
+      background: var(--success);
+    }
+
+    .drive-card-overlay {
+      position: absolute;
+      right: 8px;
+      bottom: 8px;
+      display: flex;
+      gap: 4px;
+      opacity: 0;
+      transition: opacity 0.15s ease;
+    }
+
+    .manga-card:hover .drive-card-overlay {
+      opacity: 1;
+    }
+
+    .mini-card-btn {
+      padding: 4px 8px;
+      font-size: 11px;
+      background: var(--overlay);
+      backdrop-filter: blur(8px);
+    }
+
+    .card-title {
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .card-sub {
+      font-size: 11px;
+      color: var(--text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .empty-state {
+      max-width: 440px;
+      margin: 80px auto;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      color: var(--text-muted);
+    }
+
+    .empty-mark {
+      font-size: 36px;
+      font-weight: 800;
+      color: var(--text);
+      letter-spacing: -0.04em;
+    }
+
+    .empty-state h2 {
+      color: var(--text);
+      font-size: 18px;
+    }
+
+    .empty-actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 8px;
+    }
+
+    .drive-setup-card {
+      max-width: 560px;
+      margin: 48px auto;
+      padding: 28px;
+      border-radius: 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .drive-setup-head h2 {
+      font-size: 20px;
+      margin-bottom: 6px;
+    }
+
+    .drive-cta {
+      justify-content: center;
+      padding: 12px 16px;
+      font-size: 14px;
+    }
+
+    .drive-quick-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .drive-steps {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+
+    .drive-manual summary {
+      font-size: 12px;
+      color: var(--text-muted);
+      cursor: pointer;
+    }
+
+    .drive-manual-row {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .breadcrumbs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+
+    .crumb-sep {
+      color: var(--text-muted);
+    }
+
+    .list-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .list-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .list-row.clickable {
+      cursor: pointer;
+    }
+
+    .list-row.clickable:hover,
+    .row-main:hover .row-title {
+      border-color: var(--text-muted);
+    }
+
+    .row-main {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1;
+      cursor: pointer;
+    }
+
+    .row-title {
+      font-size: 13px;
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .row-actions {
+      display: flex;
+      gap: 8px;
+    }
+
+    .offline-pill {
+      color: var(--success);
+    }
+
+    .settings-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 18px;
+    }
+
+    .settings-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .settings-card h3 {
+      font-size: 15px;
+      font-weight: 600;
+    }
+
+    .card-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .opds-form {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .opds-creds {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .mini-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .mini-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+    }
+
+    .mono {
+      font-family: ui-monospace, Consolas, monospace;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .cache-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.65);
+      backdrop-filter: blur(4px);
+      display: flex;
+      justify-content: flex-end;
+      z-index: 40;
+    }
+
+    .detail-drawer {
+      width: min(560px, 92vw);
+      height: 100%;
+      background: var(--bg);
+      border-left: 1px solid var(--border);
+      padding: 24px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+    }
+
+    .detail-header {
+      display: grid;
+      grid-template-columns: 130px 1fr;
+      gap: 18px;
+    }
+
+    .detail-cover {
+      aspect-ratio: 2 / 3;
+      border-radius: 10px;
+      overflow: hidden;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .detail-cover img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .detail-info {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .detail-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+      line-height: 1.5;
+      max-height: 96px;
+      overflow-y: auto;
+    }
+
+    .detail-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 6px;
+    }
+
+    .chapters-section h3 {
+      font-size: 14px;
+      margin-bottom: 10px;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 24px;
+      z-index: 80;
+      padding: 10px 16px;
+      border-radius: 10px;
+      background: var(--accent);
+      color: var(--accent-text);
+      font-size: 13px;
+      font-weight: 500;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+  `],
+})
+export class AppComponent implements OnInit {
+  readonly tab = signal<Tab>('library');
+  readonly toast = signal('');
+
+  readonly settings = signal<AppSettings>({
+    theme: 'dark',
+    defaultReadingMode: 'webtoon',
+    defaultZoomMode: 'fit-width',
+    localFolders: [],
+    gdriveClientId: '',
+    gdriveClientSecret: '',
+    gdriveConnected: false,
+    mangadexLanguages: ['es', 'es-la', 'en'],
+    opdsFeeds: [],
+  });
+
+  settingsForm: AppSettings = structuredClone(this.settings());
+  mangadexLangInput = 'es, es-la, en';
+  newOpdsName = '';
+  newOpdsUrl = '';
+  newOpdsUser = '';
+  newOpdsPass = '';
+
+  readonly library = signal<LibraryItem[]>([]);
+  readonly libraryFilter = signal('');
+  readonly statusFilter = signal<'all' | 'reading' | 'unread' | 'done'>('all');
+  readonly progressMap = signal<Record<string, ReadingProgress>>({});
+  readonly chapterUpdates = signal<Record<string, ChapterUpdate>>({});
+  readonly checkingUpdates = signal(false);
+  readonly prefetchStatus = signal<{ active: boolean; current: string; remaining: number }>({
+    active: false,
+    current: '',
+    remaining: 0,
+  });
+  readonly cacheStats = signal<CacheStats | null>(null);
+
+  readonly sources = signal<SourceInfo[]>([]);
+  readonly selectedSourceId = signal('mangadex');
+  readonly searchQuery = signal('');
+  readonly searching = signal(false);
+  readonly searchResults = signal<MangaSearchResult[]>([]);
+
+  readonly driveBreadcrumbs = signal<{ id: string; name: string }[]>([{ id: 'root', name: 'Mi Unidad' }]);
+  readonly driveEntries = signal<DriveEntry[]>([]);
+  readonly connectingDrive = signal(false);
+  readonly importingDrive = signal(false);
+  readonly driveImageCount = computed(() => this.driveEntries().filter((e) => e.format === 'image').length);
+
+  readonly selectedManga = signal<LibraryItem | null>(null);
+  readonly chapters = signal<Chapter[]>([]);
+  readonly loadingChapters = signal(false);
+  readonly activeReader = signal<{ manga: LibraryItem; chapter: Chapter } | null>(null);
+
+  readonly filteredLibrary = computed(() => {
+    const q = this.libraryFilter().trim().toLowerCase();
+    const sf = this.statusFilter();
+    return this.library().filter((i) => {
+      if (q && !i.title.toLowerCase().includes(q)) return false;
+      if (sf !== 'all' && this.getReadStatus(i).kind !== sf) return false;
+      return true;
+    });
+  });
+
+  getReadStatus(item: LibraryItem): { label: string; kind: 'unread' | 'reading' | 'done'; pct: number } {
+    const prog = this.progressMap()[item.id];
+    if (!prog || prog.totalPages <= 0) {
+      return { label: 'Sin leer', kind: 'unread', pct: 0 };
+    }
+    const rawPct = Math.round(((prog.pageIndex + 1) / prog.totalPages) * 100);
+    const pct = Math.min(100, Math.max(1, rawPct));
+    if (prog.pageIndex + 1 >= prog.totalPages || pct >= 100) {
+      return { label: '✓ Finalizado', kind: 'done', pct: 100 };
+    }
+    return { label: `${pct}%`, kind: 'reading', pct };
+  }
+
+  async markAsFinished(manga: LibraryItem): Promise<void> {
+    const chs = this.chapters();
+    const lastCh = chs[chs.length - 1];
+    await this.wails.saveProgress({
+      mangaId: manga.id,
+      chapterId: lastCh?.id ?? manga.id,
+      chapterTitle: lastCh?.title ?? manga.title,
+      pageIndex: Math.max(0, (lastCh?.pageCount || 1) - 1),
+      totalPages: Math.max(1, lastCh?.pageCount || 1),
+      scrollPercent: 1,
+      readingMode: this.settings().defaultReadingMode,
+      zoomMode: this.settings().defaultZoomMode,
+      updatedAt: Math.floor(Date.now() / 1000),
+    });
+    this.progressMap.set(await this.wails.getLatestProgressMap().catch(() => ({})));
+    this.notify(`"${manga.title}" marcado como finalizado`);
+  }
+
+  constructor(
+    private wails: WailsService,
+    private zone: NgZone,
+  ) {}
+
+  async ngOnInit(): Promise<void> {
+    await this.bootstrap();
+    const rt = (window as unknown as { runtime?: { EventsOn?: (ev: string, cb: (...args: unknown[]) => void) => void } }).runtime;
+    rt?.EventsOn?.('library:updated', () => {
+      this.zone.run(() => {
+        void this.wails.getLibrary().then((lib) => this.library.set(lib ?? [])).catch(() => {});
+      });
+    });
+    rt?.EventsOn?.('chapters:updates', (updates: unknown) => {
+      this.zone.run(() => {
+        const list = (updates as ChapterUpdate[]) ?? [];
+        void this.wails.getChapterUpdates().then((m) => this.chapterUpdates.set(m ?? {})).catch(() => {});
+        if (list.length > 0) {
+          const msg = list.length === 1
+            ? `Nuevo capítulo: ${list[0].mangaTitle} (${list[0].latestChapter})`
+            : `¡${list.length} mangas tienen capítulos nuevos!`;
+          this.notify(msg);
+        }
+      });
+    });
+    rt?.EventsOn?.('prefetch:status', (status: unknown) => {
+      this.zone.run(() => {
+        const st = status as { active: boolean; current: string; remaining: number };
+        if (st) this.prefetchStatus.set(st);
+      });
+    });
+  }
+
+  private async bootstrap(): Promise<void> {
+    try {
+      const [s, lib, prog, srcs, upd] = await Promise.all([
+        this.wails.getSettings(),
+        this.wails.getLibrary(),
+        this.wails.getLatestProgressMap(),
+        this.wails.listSources(),
+        this.wails.getChapterUpdates().catch(() => ({})),
+      ]);
+      this.settings.set(s);
+      this.settingsForm = structuredClone(s);
+      this.mangadexLangInput = (s.mangadexLanguages ?? ['es', 'es-la', 'en']).join(', ');
+      this.applyTheme(s.theme);
+      this.library.set(lib ?? []);
+      this.progressMap.set(prog ?? {});
+      this.chapterUpdates.set(upd ?? {});
+      this.sources.set(srcs ?? []);
+      if (srcs?.length) {
+        this.selectedSourceId.set(srcs[0].id);
+      }
+    } catch {
+      // Running outside Wails runtime (e.g. ng serve preview)
+    }
+  }
+
+  async checkNewChapters(): Promise<void> {
+    this.checkingUpdates.set(true);
+    try {
+      const updates = await this.wails.checkForNewChapters();
+      this.chapterUpdates.set(await this.wails.getChapterUpdates().catch(() => ({})));
+      if (updates?.length) {
+        this.notify(`¡${updates.length} manga(s) con capítulos nuevos!`);
+      } else {
+        this.notify('Todo al día — sin capítulos nuevos');
+      }
+    } catch (e) {
+      this.notify(String(e));
+    } finally {
+      this.checkingUpdates.set(false);
+    }
+  }
+
+  notify(msg: string): void {
+    this.toast.set(msg);
+    setTimeout(() => {
+      if (this.toast() === msg) this.toast.set('');
+    }, 2600);
+  }
+
+  applyTheme(theme: 'dark' | 'light'): void {
+    document.documentElement.setAttribute('data-theme', theme);
+  }
+
+  async toggleTheme(): Promise<void> {
+    const next = this.settings().theme === 'dark' ? 'light' : 'dark';
+    this.applyTheme(next);
+    this.settingsForm.theme = next;
+    await this.persistSettings(false);
+  }
+
+  async switchTab(next: Tab): Promise<void> {
+    this.tab.set(next);
+    if (next === 'settings') {
+      this.cacheStats.set(await this.wails.getCacheStats().catch(() => null));
+    } else if (next === 'drive' && this.settings().gdriveConnected && this.driveEntries().length === 0) {
+      const rootId = this.settings().gdriveRootFolderId || 'root';
+      const rootName = this.settings().gdriveRootFolderName || 'Mi Unidad';
+      this.driveBreadcrumbs.set(
+        rootId === 'root'
+          ? [{ id: 'root', name: 'Mi Unidad' }]
+          : [{ id: 'root', name: 'Mi Unidad' }, { id: rootId, name: rootName }],
+      );
+      await this.loadDriveFolder(rootId);
+    } else if (next === 'explore' && this.searchResults().length === 0) {
+      await this.runSearch();
+    }
+  }
+
+  // ---------- Local Library ----------
+
+  async addLocalFolder(): Promise<void> {
+    try {
+      const items = await this.wails.pickAndAddLocalFolder();
+      this.library.set(items ?? []);
+      const s = await this.wails.getSettings();
+      this.settings.set(s);
+      this.settingsForm = structuredClone(s);
+      this.notify('Carpeta local escaneada');
+    } catch (e) {
+      this.notify(String(e));
+    }
+  }
+
+  async openLocalFile(): Promise<void> {
+    try {
+      const item = await this.wails.pickLocalFile();
+      if (!item) return;
+      this.library.set(await this.wails.getLibrary());
+      await this.openMangaDetail(item);
+    } catch (e) {
+      this.notify(String(e));
+    }
+  }
+
+  async rescanLocal(): Promise<void> {
+    try {
+      const items = await this.wails.scanLocalLibrary();
+      this.library.set(items ?? []);
+      this.notify('Biblioteca actualizada');
+    } catch (e) {
+      this.notify(String(e));
+    }
+  }
+
+  isInLibrary(id: string): boolean {
+    return this.library().some((i) => i.id === id);
+  }
+
+  async saveToLibrary(item: LibraryItem): Promise<void> {
+    await this.wails.addToLibrary(item);
+    this.library.set(await this.wails.getLibrary());
+    this.notify('Guardado en biblioteca');
+  }
+
+  async deleteFromLibrary(id: string): Promise<void> {
+    await this.wails.removeFromLibrary(id);
+    this.library.set(await this.wails.getLibrary());
+    this.selectedManga.set(null);
+    this.notify('Eliminado de biblioteca');
+  }
+
+  // ---------- Detail & Reader ----------
+
+  async openMangaDetail(item: LibraryItem): Promise<void> {
+    this.selectedManga.set(item);
+    this.chapters.set([]);
+    this.loadingChapters.set(true);
+    if (this.chapterUpdates()[item.id]) {
+      void this.wails.markMangaSeen(item.id).then(async () => {
+        this.chapterUpdates.set(await this.wails.getChapterUpdates().catch(() => ({})));
+      });
+    }
+    try {
+      const list = await this.wails.getChapters(item);
+      this.chapters.set(list ?? []);
+    } catch (e) {
+      this.notify('Error al cargar capítulos: ' + String(e));
+    } finally {
+      this.loadingChapters.set(false);
+    }
+  }
+
+  closeDetail(): void {
+    this.selectedManga.set(null);
+  }
+
+  startReading(manga: LibraryItem): void {
+    const chs = this.chapters();
+    if (chs.length === 0) return;
+    const last = this.progressMap()[manga.id];
+    const target = last ? chs.find((c) => c.id === last.chapterId) ?? chs[0] : chs[0];
+    this.openChapter(manga, target);
+  }
+
+  openChapter(manga: LibraryItem, chapter: Chapter): void {
+    this.activeReader.set({ manga, chapter });
+  }
+
+  async onReaderClosed(): Promise<void> {
+    this.activeReader.set(null);
+    this.progressMap.set(await this.wails.getLatestProgressMap().catch(() => ({})));
+    this.library.set(await this.wails.getLibrary().catch(() => this.library()));
+  }
+
+  // ---------- Sources ----------
+
+  onSelectSource(id: string): void {
+    this.selectedSourceId.set(id);
+    this.searchResults.set([]);
+    void this.runSearch();
+  }
+
+  async runSearch(): Promise<void> {
+    if (!this.selectedSourceId()) return;
+    this.searching.set(true);
+    try {
+      const res = await this.wails.searchSource(this.selectedSourceId(), this.searchQuery(), 1);
+      this.searchResults.set(res ?? []);
+    } catch (e) {
+      this.notify('Error buscando: ' + String(e));
+    } finally {
+      this.searching.set(false);
+    }
+  }
+
+  async openRemoteManga(res: MangaSearchResult): Promise<void> {
+    const item: LibraryItem = {
+      id: `${res.sourceId}_${res.id}`,
+      title: res.title,
+      sourceType: res.sourceType,
+      sourceId: res.sourceId,
+      pathOrId: res.id,
+      format: 'remote',
+      coverUrl: res.coverUrl,
+      description: res.description,
+      author: res.author,
+      addedAt: Math.floor(Date.now() / 1000),
+      lastReadAt: 0,
+    };
+    await this.openMangaDetail(item);
+  }
+
+  // ---------- Google Drive ----------
+
+  currentDriveFolderId(): string {
+    const bc = this.driveBreadcrumbs();
+    return bc[bc.length - 1]?.id ?? 'root';
+  }
+
+  openGoogleCloudConsole(): void {
+    void this.wails.openExternalURL('https://console.cloud.google.com/apis/credentials');
+  }
+
+  async importDriveJsonAndConnect(): Promise<void> {
+    try {
+      const updated = await this.wails.importDriveCredentialsJSON();
+      if (!updated.gdriveClientId) return;
+      this.settings.set(updated);
+      this.settingsForm = structuredClone(updated);
+      this.notify('Credenciales importadas. Abriendo Google...');
+      await this.connectDrive();
+    } catch (e) {
+      this.notify(String(e));
+    }
+  }
+
+  async pinCurrentDriveFolderAsHome(): Promise<void> {
+    const bc = this.driveBreadcrumbs();
+    const curr = bc[bc.length - 1];
+    if (!curr) return;
+    this.settingsForm.gdriveRootFolderId = curr.id;
+    this.settingsForm.gdriveRootFolderName = curr.name;
+    await this.persistSettings(false);
+    this.notify(`Carpeta "${curr.name}" fijada como inicio de Drive`);
+  }
+
+  async connectDrive(): Promise<void> {
+    this.connectingDrive.set(true);
+    try {
+      await this.persistSettings(false);
+      await this.wails.connectGoogleDrive();
+      const s = await this.wails.getSettings();
+      this.settings.set(s);
+      this.settingsForm = structuredClone(s);
+      this.notify('Google Drive conectado');
+      const rootId = s.gdriveRootFolderId || 'root';
+      const rootName = s.gdriveRootFolderName || 'Mi Unidad';
+      this.driveBreadcrumbs.set(
+        rootId === 'root'
+          ? [{ id: 'root', name: 'Mi Unidad' }]
+          : [{ id: 'root', name: 'Mi Unidad' }, { id: rootId, name: rootName }],
+      );
+      await this.loadDriveFolder(rootId);
+    } catch (e) {
+      this.notify(String(e));
+    } finally {
+      this.connectingDrive.set(false);
+    }
+  }
+
+  async disconnectDrive(): Promise<void> {
+    await this.wails.disconnectGoogleDrive();
+    const s = await this.wails.getSettings();
+    this.settings.set(s);
+    this.settingsForm = structuredClone(s);
+    this.driveEntries.set([]);
+    this.notify('Google Drive desconectado');
+  }
+
+  async loadDriveFolder(folderId: string): Promise<void> {
+    try {
+      const entries = await this.wails.listDriveFolder(folderId);
+      this.driveEntries.set(entries ?? []);
+    } catch (e) {
+      this.notify('Drive: ' + String(e));
+    }
+  }
+
+  async navigateBreadcrumb(index: number): Promise<void> {
+    const next = this.driveBreadcrumbs().slice(0, index + 1);
+    this.driveBreadcrumbs.set(next);
+    await this.loadDriveFolder(next[next.length - 1].id);
+  }
+
+  async readCurrentDriveFolder(): Promise<void> {
+    const bc = this.driveBreadcrumbs();
+    const curr = bc[bc.length - 1];
+    if (!curr) return;
+    const item: LibraryItem = {
+      id: `gdrive_${curr.id}`,
+      title: curr.name,
+      sourceType: 'gdrive',
+      sourceId: 'gdrive',
+      pathOrId: curr.id,
+      format: 'folder',
+      coverUrl: '',
+      description: '',
+      author: '',
+      addedAt: Math.floor(Date.now() / 1000),
+      lastReadAt: 0,
+    };
+    const ch: Chapter = {
+      id: curr.id,
+      mangaId: item.id,
+      title: curr.name,
+      number: 1,
+      volume: '',
+      language: '',
+      sourceType: 'gdrive',
+      sourceId: 'gdrive',
+      pathOrId: curr.id,
+      format: 'folder',
+      pageCount: this.driveImageCount(),
+      isOffline: false,
+    };
+    this.chapters.set([ch]);
+    this.openChapter(item, ch);
+  }
+
+  async openDriveEntry(entry: DriveEntry): Promise<void> {
+    if (entry.isFolder) {
+      this.driveBreadcrumbs.update((b) => [...b, { id: entry.id, name: entry.name }]);
+      await this.loadDriveFolder(entry.id);
+      return;
+    }
+    if (entry.format === 'image') {
+      await this.readCurrentDriveFolder();
+      return;
+    }
+    const item: LibraryItem = {
+      id: `gdrive_${entry.id}`,
+      title: entry.name.replace(/\.(cbz|zip|pdf)$/i, ''),
+      sourceType: 'gdrive',
+      sourceId: 'gdrive',
+      pathOrId: entry.id,
+      format: entry.format,
+      coverUrl: '',
+      description: '',
+      author: '',
+      addedAt: Math.floor(Date.now() / 1000),
+      lastReadAt: 0,
+    };
+    await this.openMangaDetail(item);
+  }
+
+  async pinDriveOffline(entry: DriveEntry): Promise<void> {
+    try {
+      this.notify('Descargando a caché offline...');
+      await this.wails.cacheDriveFile(entry.id, entry.format);
+      this.notify('Disponible offline');
+      await this.loadDriveFolder(this.currentDriveFolderId());
+    } catch (e) {
+      this.notify(String(e));
+    }
+  }
+
+  driveEntryPreview(entry: DriveEntry): string {
+    if (entry.format === 'image') {
+      return `/media/gdrive?fileId=${encodeURIComponent(entry.id)}&format=image`;
+    }
+    if (entry.thumbnailUrl) {
+      return `/media/proxy?url=${encodeURIComponent(entry.thumbnailUrl)}`;
+    }
+    return '';
+  }
+
+  async importCurrentDriveFolder(): Promise<void> {
+    this.importingDrive.set(true);
+    try {
+      const items = await this.wails.importDriveFolderToLibrary(this.currentDriveFolderId());
+      this.library.set(items ?? []);
+      this.notify('Mangas agregados — cargando portadas en segundo plano');
+    } catch (e) {
+      this.notify(String(e));
+    } finally {
+      this.importingDrive.set(false);
+    }
+  }
+
+  async saveDriveToLibrary(entry: DriveEntry): Promise<void> {
+    try {
+      const items = await this.wails.addDriveItemToLibrary(entry);
+      this.library.set(items ?? []);
+      this.notify(`"${entry.name}" agregado a Biblioteca`);
+    } catch (e) {
+      this.notify(String(e));
+    }
+  }
+
+  // ---------- Settings ----------
+
+  async persistSettings(showToast = true): Promise<void> {
+    this.settingsForm.mangadexLanguages = this.mangadexLangInput
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const saved = await this.wails.saveSettings(this.settingsForm);
+    this.settings.set(saved);
+    this.settingsForm = structuredClone(saved);
+    this.sources.set(await this.wails.listSources());
+    if (showToast) this.notify('Ajustes guardados');
+  }
+
+  async addOpds(): Promise<void> {
+    if (!this.newOpdsName.trim() || !this.newOpdsUrl.trim()) return;
+    const srcs = await this.wails.addOPDSFeed(
+      this.newOpdsName,
+      this.newOpdsUrl,
+      this.newOpdsUser,
+      this.newOpdsPass,
+    );
+    this.sources.set(srcs);
+    const s = await this.wails.getSettings();
+    this.settings.set(s);
+    this.settingsForm = structuredClone(s);
+    this.newOpdsName = '';
+    this.newOpdsUrl = '';
+    this.newOpdsUser = '';
+    this.newOpdsPass = '';
+    this.notify('Servidor OPDS añadido');
+  }
+
+  async removeOpds(id: string): Promise<void> {
+    const srcs = await this.wails.removeOPDSFeed(id);
+    this.sources.set(srcs);
+    const s = await this.wails.getSettings();
+    this.settings.set(s);
+    this.settingsForm = structuredClone(s);
+    this.notify('Servidor OPDS eliminado');
+  }
+
+  async removeLocalFolder(folder: string): Promise<void> {
+    this.settingsForm.localFolders = this.settingsForm.localFolders.filter((f) => f !== folder);
+    await this.persistSettings();
+  }
+
+  async clearCache(): Promise<void> {
+    await this.wails.clearCache();
+    this.cacheStats.set(await this.wails.getCacheStats());
+    this.notify('Caché offline limpiado');
+  }
+
+  formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+}

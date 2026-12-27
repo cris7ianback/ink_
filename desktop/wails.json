@@ -1,0 +1,19 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "Ink",
+  "outputfilename": "Ink",
+  "frontend:install": "npm install",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run start",
+  "frontend:dev:serverUrl": "http://127.0.0.1:4200",
+  "author": {
+    "name": "Ink"
+  },
+  "info": {
+    "companyName": "Ink",
+    "productName": "Ink Manga Reader",
+    "productVersion": "0.1.0",
+    "copyright": "Copyright (c) 2026 Ink",
+    "comments": "Minimalist manga reader for Windows and Android"
+  }
+}

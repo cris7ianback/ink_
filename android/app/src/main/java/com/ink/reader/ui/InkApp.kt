@@ -1,0 +1,1053 @@
+package com.ink.reader.ui
+
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.LibraryBooks
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.ink.reader.data.db.ChapterTrackerEntity
+import com.ink.reader.data.db.InkDatabase
+import com.ink.reader.data.db.LibraryEntity
+import com.ink.reader.data.db.ProgressEntity
+import com.ink.reader.data.gdrive.GoogleDriveClient
+import com.ink.reader.data.local.LocalLibraryManager
+import com.ink.reader.data.model.Chapter
+import com.ink.reader.data.model.ChapterUpdate
+import com.ink.reader.data.model.DriveEntry
+import com.ink.reader.data.model.LibraryItem
+import com.ink.reader.data.model.MangaSearchResult
+import com.ink.reader.data.model.OpdsFeedConfig
+import com.ink.reader.data.model.PageItem
+import com.ink.reader.data.model.PrefetchStatus
+import com.ink.reader.data.model.ReadingMode
+import com.ink.reader.data.model.ReadingProgress
+import com.ink.reader.data.sources.AnzMangaSource
+import com.ink.reader.data.sources.MangaDexSource
+import com.ink.reader.data.sources.OpdsSource
+import com.ink.reader.data.sources.SourceRegistry
+import com.ink.reader.ui.reader.ReaderScreen
+import com.ink.reader.ui.theme.InkTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+private enum class StatusFilter(val label: String) {
+    ALL("Todos"),
+    READING("Leyendo"),
+    UNREAD("Sin leer"),
+    DONE("Finalizados")
+}
+
+private data class ReadBadge(val label: String, val filter: StatusFilter, val pct: Int)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun InkApp() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val db = remember { InkDatabase.get(context) }
+    val localManager = remember { LocalLibraryManager(context) }
+    val driveClient = remember { GoogleDriveClient(context, localManager) }
+    val mangadex = remember { MangaDexSource() }
+    val registry = remember {
+        SourceRegistry().apply {
+            register(AnzMangaSource())
+            register(mangadex)
+        }
+    }
+
+    // Background offline prefetch queue (1 worker)
+    val prefetchChannel = remember { Channel<Chapter>(capacity = 200) }
+    val prefetchSeen = remember { mutableSetOf<String>() }
+    var prefetchStatus by remember { mutableStateOf(PrefetchStatus()) }
+    var prefetchCount by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        launch(Dispatchers.IO) {
+            for (ch in prefetchChannel) {
+                if (ch.sourceType == "gdrive" && ch.format.isNotBlank() && ch.format != "folder") {
+                    if (!driveClient.isCached(ch.pathOrId, ch.format)) {
+                        prefetchStatus = PrefetchStatus(true, ch.title, prefetchCount.coerceAtLeast(1))
+                        runCatching { driveClient.downloadToOfflineCache(ch.pathOrId, ch.format) }
+                    }
+                }
+                prefetchCount = (prefetchCount - 1).coerceAtLeast(0)
+                if (prefetchCount == 0) {
+                    prefetchStatus = PrefetchStatus()
+                }
+            }
+        }
+    }
+
+    fun enqueueDrivePrefetch(ch: Chapter) {
+        if (ch.sourceType != "gdrive" || ch.format.isBlank() || ch.format == "folder") return
+        if (driveClient.isCached(ch.pathOrId, ch.format)) return
+        if (!prefetchSeen.add(ch.pathOrId)) return
+        prefetchCount++
+        prefetchChannel.trySend(ch)
+    }
+
+    var darkTheme by remember { mutableStateOf(true) }
+    var defaultMode by remember { mutableStateOf(ReadingMode.WEBTOON) }
+    var activeTab by remember { mutableIntStateOf(0) }
+    var statusFilter by remember { mutableStateOf(StatusFilter.ALL) }
+
+    val libraryEntities by db.libraryDao().observeAll().collectAsState(initial = emptyList())
+    val progressEntities by db.progressDao().observeAll().collectAsState(initial = emptyList())
+    val updateEntities by db.chapterTrackerDao().observeUpdates().collectAsState(initial = emptyList())
+
+    val library = remember(libraryEntities) { libraryEntities.map { it.toModel() } }
+    val latestProgressByManga = remember(progressEntities) {
+        progressEntities.groupBy { it.mangaId }.mapValues { it.value.first().toModel() }
+    }
+    val updatesByManga = remember(updateEntities) {
+        updateEntities.associate { it.mangaId to it.toModel() }
+    }
+
+    fun readBadgeFor(item: LibraryItem): ReadBadge {
+        val prog = latestProgressByManga[item.id]
+        if (prog == null || prog.totalPages <= 0) {
+            return ReadBadge("Sin leer", StatusFilter.UNREAD, 0)
+        }
+        val raw = (((prog.pageIndex + 1).toFloat() / prog.totalPages) * 100f).roundToInt()
+        val pct = raw.coerceIn(1, 100)
+        return if (prog.pageIndex + 1 >= prog.totalPages || pct >= 100) {
+            ReadBadge("✓ Finalizado", StatusFilter.DONE, 100)
+        } else {
+            ReadBadge("$pct%", StatusFilter.READING, pct)
+        }
+    }
+
+    val filteredLibrary = remember(library, latestProgressByManga, statusFilter) {
+        if (statusFilter == StatusFilter.ALL) library
+        else library.filter { readBadgeFor(it).filter == statusFilter }
+    }
+
+    // Detail & Reader state
+    var selectedManga by remember { mutableStateOf<LibraryItem?>(null) }
+    var chapters by remember { mutableStateOf<List<Chapter>>(emptyList()) }
+    var activeReader by remember { mutableStateOf<Pair<LibraryItem, Chapter>?>(null) }
+    var readerPages by remember { mutableStateOf<List<PageItem>>(emptyList()) }
+    var readerInitialPage by remember { mutableIntStateOf(0) }
+    var readerLoading by remember { mutableStateOf(false) }
+    var readerError by remember { mutableStateOf<String?>(null) }
+
+    // Explore state
+    var selectedSourceId by remember { mutableStateOf("anzmanga") }
+    var searchQuery by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<MangaSearchResult>>(emptyList()) }
+    var sourceVersion by remember { mutableIntStateOf(0) }
+
+    // Drive state
+    var driveConnected by remember { mutableStateOf(driveClient.isConnected()) }
+    var driveConnecting by remember { mutableStateOf(false) }
+    var driveFolderStack by remember {
+        mutableStateOf(
+            if (driveClient.rootFolderId == "root") listOf("root" to "Mi Unidad")
+            else listOf("root" to "Mi Unidad", driveClient.rootFolderId to driveClient.rootFolderName)
+        )
+    }
+    var driveEntries by remember { mutableStateOf<List<DriveEntry>>(emptyList()) }
+    var driveSecretInput by remember { mutableStateOf(driveClient.clientSecret) }
+
+    // OPDS form
+    var opdsName by remember { mutableStateOf("") }
+    var opdsUrl by remember { mutableStateOf("") }
+
+    fun notify(msg: String) {
+        scope.launch { snackbarHostState.showSnackbar(msg) }
+    }
+
+    fun fetchDriveCoversAndPrefetchAsync(entries: List<DriveEntry>) {
+        scope.launch(Dispatchers.IO) {
+            for (e in entries) {
+                val title = e.name.substringBeforeLast('.')
+                val cover = runCatching {
+                    mangadex.search(title, 1).firstOrNull()?.coverUrl.orEmpty()
+                }.getOrDefault("").ifBlank { e.thumbnailUrl }
+                if (cover.isNotBlank()) {
+                    db.libraryDao().updateCover("gdrive_${e.id}", cover)
+                }
+                // Prefetch first chapter/volume in background
+                if (e.format == "cbz" || e.format == "zip" || e.format == "pdf") {
+                    enqueueDrivePrefetch(
+                        Chapter(
+                            id = e.id,
+                            mangaId = "gdrive_${e.id}",
+                            title = title,
+                            sourceType = "gdrive",
+                            sourceId = "gdrive",
+                            pathOrId = e.id,
+                            format = e.format
+                        )
+                    )
+                } else if (e.isFolder) {
+                    val chs = runCatching { driveClient.collectChapters("gdrive_${e.id}", e.id, title) }
+                        .getOrDefault(emptyList())
+                    chs.firstOrNull()?.let { enqueueDrivePrefetch(it) }
+                }
+                delay(280)
+            }
+        }
+    }
+
+    fun checkForNewChapters(silent: Boolean = false) {
+        scope.launch(Dispatchers.IO) {
+            val all = db.libraryDao().getAll().map { it.toModel() }
+            var foundCount = 0
+            val now = System.currentTimeMillis()
+            for (it in all) {
+                if (it.sourceType == "local" || it.sourceType == "gdrive") continue
+                val chs = runCatching { registry.get(it.sourceId)?.getChapters(it.pathOrId).orEmpty() }
+                    .getOrDefault(emptyList())
+                if (chs.isEmpty()) continue
+                val latestTitle = chs.last().title
+                val prev = db.chapterTrackerDao().getById(it.id)
+                if (prev == null) {
+                    db.chapterTrackerDao().upsert(
+                        ChapterTrackerEntity(it.id, it.title, chs.size, 0, latestTitle, now)
+                    )
+                } else {
+                    val diff = chs.size - prev.knownCount
+                    if (diff > 0) {
+                        foundCount++
+                        db.chapterTrackerDao().upsert(
+                            ChapterTrackerEntity(it.id, it.title, chs.size, prev.newCount + diff, latestTitle, now)
+                        )
+                    }
+                }
+            }
+            if (!silent) {
+                notify(if (foundCount > 0) "¡$foundCount manga(s) con capítulos nuevos!" else "Todo al día — sin capítulos nuevos")
+            } else if (foundCount > 0) {
+                notify("¡$foundCount manga(s) tienen capítulos nuevos!")
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        delay(3000)
+        checkForNewChapters(silent = true)
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            scope.launch {
+                val scanned = localManager.scanFolderUri(uri)
+                scanned.forEach { db.libraryDao().upsert(LibraryEntity.fromModel(it)) }
+                notify("${scanned.size} título(s) agregados desde carpeta local")
+            }
+        }
+    }
+
+    fun openManga(item: LibraryItem) {
+        selectedManga = item
+        chapters = emptyList()
+        scope.launch {
+            if (updatesByManga.containsKey(item.id)) {
+                db.chapterTrackerDao().clearNew(item.id)
+            }
+            val loaded = runCatching {
+                when (item.sourceType) {
+                    "local" -> localManager.listChapters(item)
+                    "gdrive" -> {
+                        if (item.format == "folder") {
+                            driveClient.collectChapters(item.id, item.pathOrId)
+                        } else {
+                            listOf(
+                                Chapter(
+                                    id = item.pathOrId,
+                                    mangaId = item.id,
+                                    title = item.title,
+                                    sourceType = "gdrive",
+                                    sourceId = "gdrive",
+                                    pathOrId = item.pathOrId,
+                                    format = item.format,
+                                    isOffline = driveClient.isCached(item.pathOrId, item.format)
+                                )
+                            )
+                        }
+                    }
+                    else -> registry.get(item.sourceId)?.getChapters(item.pathOrId).orEmpty()
+                }
+            }.getOrDefault(emptyList())
+            chapters = loaded
+            if (item.sourceType == "gdrive") {
+                loaded.take(2).forEach { enqueueDrivePrefetch(it) }
+            }
+        }
+    }
+
+    fun openChapter(manga: LibraryItem, chapter: Chapter) {
+        activeReader = manga to chapter
+        readerLoading = true
+        readerError = null
+        readerPages = emptyList()
+        scope.launch {
+            val saved = db.progressDao().getChapterProgress(manga.id, chapter.id)
+            readerInitialPage = saved?.pageIndex ?: 0
+            val result = runCatching {
+                when (chapter.sourceType) {
+                    "local" -> localManager.getPages(chapter.pathOrId, chapter.format)
+                    "gdrive" -> driveClient.getPages(chapter.pathOrId, chapter.format)
+                    else -> registry.get(chapter.sourceId)?.getPages(chapter.pathOrId).orEmpty()
+                }
+            }
+            result.onSuccess { readerPages = it }
+                .onFailure { readerError = it.message ?: "Error cargando páginas" }
+            readerLoading = false
+        }
+    }
+
+    fun addDriveEntrySmart(entry: DriveEntry) {
+        scope.launch {
+            if (entry.isFolder) {
+                val (isContainer, mangas) = driveClient.isLibraryContainer(entry.id)
+                if (isContainer && mangas.isNotEmpty()) {
+                    db.libraryDao().deleteById("gdrive_${entry.id}")
+                    val now = System.currentTimeMillis()
+                    mangas.forEach { m ->
+                        db.libraryDao().upsert(
+                            LibraryEntity.fromModel(
+                                LibraryItem(
+                                    id = "gdrive_${m.id}",
+                                    title = m.name.substringBeforeLast('.'),
+                                    sourceType = "gdrive",
+                                    sourceId = "gdrive",
+                                    pathOrId = m.id,
+                                    format = m.format,
+                                    addedAt = now
+                                )
+                            )
+                        )
+                    }
+                    notify("${mangas.size} mangas agregados — descargando portadas en 2º plano")
+                    fetchDriveCoversAndPrefetchAsync(mangas)
+                    return@launch
+                }
+            }
+            val title = entry.name.substringBeforeLast('.')
+            db.libraryDao().upsert(
+                LibraryEntity.fromModel(
+                    LibraryItem(
+                        id = "gdrive_${entry.id}",
+                        title = title,
+                        sourceType = "gdrive",
+                        sourceId = "gdrive",
+                        pathOrId = entry.id,
+                        format = entry.format,
+                        coverUrl = entry.thumbnailUrl
+                    )
+                )
+            )
+            notify("\"$title\" agregado a Biblioteca")
+            fetchDriveCoversAndPrefetchAsync(listOf(entry))
+        }
+    }
+
+    InkTheme(darkTheme = darkTheme) {
+        val currentReader = activeReader
+        if (currentReader != null) {
+            ReaderScreen(
+                manga = currentReader.first,
+                chapter = currentReader.second,
+                pages = readerPages,
+                initialPage = readerInitialPage,
+                initialMode = defaultMode,
+                loading = readerLoading,
+                error = readerError,
+                onSaveProgress = { pageIdx, total, mode ->
+                    scope.launch {
+                        val now = System.currentTimeMillis()
+                        db.progressDao().upsert(
+                            ProgressEntity.fromModel(
+                                ReadingProgress(
+                                    mangaId = currentReader.first.id,
+                                    chapterId = currentReader.second.id,
+                                    chapterTitle = currentReader.second.title,
+                                    pageIndex = pageIdx,
+                                    totalPages = total,
+                                    readingMode = mode,
+                                    updatedAt = now
+                                )
+                            )
+                        )
+                        db.libraryDao().touchLastRead(currentReader.first.id, now)
+                    }
+                },
+                onBack = { activeReader = null }
+            )
+            return@InkTheme
+        }
+
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            topBar = {
+                TopAppBar(
+                    title = { Text("Ink", fontWeight = FontWeight.Bold) },
+                    actions = {
+                        if (activeTab == 0) {
+                            IconButton(onClick = { checkForNewChapters(silent = false) }) {
+                                Icon(Icons.Default.Notifications, contentDescription = "Buscar nuevos capítulos")
+                            }
+                            IconButton(onClick = { folderPicker.launch(null) }) {
+                                Icon(Icons.Default.FolderOpen, contentDescription = "Añadir carpeta local")
+                            }
+                        }
+                    }
+                )
+            },
+            bottomBar = {
+                Column {
+                    if (prefetchStatus.active) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                "↓ Caché offline: ${prefetchStatus.current} (${prefetchStatus.remaining})",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    NavigationBar {
+                        NavigationBarItem(
+                            selected = activeTab == 0,
+                            onClick = { activeTab = 0 },
+                            icon = { Icon(Icons.Default.LibraryBooks, contentDescription = null) },
+                            label = { Text("Biblioteca") }
+                        )
+                        NavigationBarItem(
+                            selected = activeTab == 1,
+                            onClick = { activeTab = 1 },
+                            icon = { Icon(Icons.Default.Explore, contentDescription = null) },
+                            label = { Text("Fuentes") }
+                        )
+                        NavigationBarItem(
+                            selected = activeTab == 2,
+                            onClick = {
+                                activeTab = 2
+                                if (driveConnected && driveEntries.isEmpty()) {
+                                    scope.launch {
+                                        driveEntries = runCatching {
+                                            driveClient.listFolder(driveFolderStack.last().first)
+                                        }.getOrDefault(emptyList())
+                                    }
+                                }
+                            },
+                            icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
+                            label = { Text("Drive") }
+                        )
+                        NavigationBarItem(
+                            selected = activeTab == 3,
+                            onClick = { activeTab = 3 },
+                            icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                            label = { Text("Ajustes") }
+                        )
+                    }
+                }
+            }
+        ) { padding ->
+            Box(modifier = Modifier.padding(padding).fillMaxSize()) {
+                when (activeTab) {
+                    // ---------- BIBLIOTECA ----------
+                    0 -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                StatusFilter.entries.forEach { f ->
+                                    FilterChip(
+                                        selected = statusFilter == f,
+                                        onClick = { statusFilter = f },
+                                        label = { Text(f.label) }
+                                    )
+                                }
+                            }
+
+                            if (filteredLibrary.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier.padding(24.dp)
+                                    ) {
+                                        Text("Sin mangas aquí", style = MaterialTheme.typography.titleMedium)
+                                        Text(
+                                            "Agrega una carpeta local, conecta Google Drive o explora AnzManga y MangaDex.",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Button(onClick = { folderPicker.launch(null) }) {
+                                            Text("Seleccionar carpeta local")
+                                        }
+                                    }
+                                }
+                            } else {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Adaptive(124.dp),
+                                    contentPadding = PaddingValues(14.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    items(filteredLibrary, key = { it.id }) { item ->
+                                        val badge = readBadgeFor(item)
+                                        val upd = updatesByManga[item.id]
+                                        Column(
+                                            modifier = Modifier.clickable { openManga(item) },
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Card(
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (item.coverUrl.isNotBlank()) {
+                                                        AsyncImage(
+                                                            model = item.coverUrl,
+                                                            contentDescription = item.title,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.fillMaxSize()
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            item.format.uppercase(),
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            fontSize = 11.sp
+                                                        )
+                                                    }
+
+                                                    // Source badge (top-left)
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = Color(0xCC0A0A0A),
+                                                        modifier = Modifier.align(Alignment.TopStart).padding(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            item.sourceType.uppercase(),
+                                                            color = Color.White,
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+
+                                                    // Status badge (top-right)
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = if (badge.filter == StatusFilter.DONE) Color(0xE622C55E) else Color(0xCC0A0A0A),
+                                                        modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            badge.label,
+                                                            color = if (badge.filter == StatusFilter.DONE) Color(0xFF052E16) else Color.White,
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+
+                                                    // New chapter badge (bottom-left)
+                                                    if (upd != null && upd.newCount > 0) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(999.dp),
+                                                            color = Color(0xFF2563EB),
+                                                            modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
+                                                        ) {
+                                                            Text(
+                                                                "+${upd.newCount} NUEVO",
+                                                                color = Color.White,
+                                                                fontSize = 9.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    }
+
+                                                    if (badge.pct > 0) {
+                                                        LinearProgressIndicator(
+                                                            progress = { badge.pct / 100f },
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .align(Alignment.BottomCenter)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                item.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---------- FUENTES (AnzManga, MangaDex, OPDS) ----------
+                    1 -> {
+                        val allSources = remember(sourceVersion) { registry.list() }
+                        LaunchedEffect(selectedSourceId, sourceVersion) {
+                            searchResults = runCatching {
+                                registry.get(selectedSourceId)?.search(searchQuery).orEmpty()
+                            }.getOrDefault(emptyList())
+                        }
+                        Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                allSources.forEach { src ->
+                                    FilterChip(
+                                        selected = selectedSourceId == src.id,
+                                        onClick = { selectedSourceId = src.id },
+                                        label = { Text(src.name) }
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    placeholder = { Text("Buscar manga...") },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Button(onClick = {
+                                    scope.launch {
+                                        searchResults = runCatching {
+                                            registry.get(selectedSourceId)?.search(searchQuery).orEmpty()
+                                        }.getOrDefault(emptyList())
+                                    }
+                                }) {
+                                    Text("Buscar")
+                                }
+                            }
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(124.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                items(searchResults, key = { "${it.sourceId}_${it.id}" }) { res ->
+                                    Column(
+                                        modifier = Modifier.clickable {
+                                            openManga(
+                                                LibraryItem(
+                                                    id = "${res.sourceId}_${res.id}",
+                                                    title = res.title,
+                                                    sourceType = res.sourceType,
+                                                    sourceId = res.sourceId,
+                                                    pathOrId = res.id,
+                                                    format = "remote",
+                                                    coverUrl = res.coverUrl,
+                                                    description = res.description,
+                                                    author = res.author
+                                                )
+                                            )
+                                        },
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(2f / 3f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(MaterialTheme.colorScheme.surface)
+                                        ) {
+                                            AsyncImage(
+                                                model = res.coverUrl,
+                                                contentDescription = res.title,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
+                                        Text(res.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---------- GOOGLE DRIVE (Grilla visual 2:3 + 1-click OAuth) ----------
+                    2 -> {
+                        Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (!driveConnected) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                                        modifier = Modifier.padding(24.dp)
+                                    ) {
+                                        Text("Conecta tu Google Drive", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                        Text(
+                                            "Inicia sesión con tu cuenta de Google, importa tu carpeta de mangas y lee con caché offline automático.",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Button(
+                                            enabled = !driveConnecting,
+                                            onClick = {
+                                                driveConnecting = true
+                                                scope.launch {
+                                                    runCatching { driveClient.authorizeWithBrowser() }
+                                                        .onSuccess {
+                                                            driveConnected = true
+                                                            driveEntries = runCatching {
+                                                                driveClient.listFolder(driveFolderStack.last().first)
+                                                            }.getOrDefault(emptyList())
+                                                            notify("Google Drive conectado")
+                                                        }
+                                                        .onFailure { notify(it.message ?: "Error OAuth") }
+                                                    driveConnecting = false
+                                                }
+                                            }
+                                        ) {
+                                            Text(if (driveConnecting) "Esperando permiso..." else "Conectar con Google Drive")
+                                        }
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (driveFolderStack.size > 1) {
+                                        OutlinedButton(onClick = {
+                                            driveFolderStack = driveFolderStack.dropLast(1)
+                                            scope.launch {
+                                                driveEntries = runCatching {
+                                                    driveClient.listFolder(driveFolderStack.last().first)
+                                                }.getOrDefault(emptyList())
+                                            }
+                                        }) { Text("← Subir") }
+                                    }
+                                    Text(driveFolderStack.last().second, fontWeight = FontWeight.SemiBold)
+                                    if (driveFolderStack.last().first != "root") {
+                                        OutlinedButton(onClick = {
+                                            val curr = driveFolderStack.last()
+                                            driveClient.rootFolderId = curr.first
+                                            driveClient.rootFolderName = curr.second
+                                            notify("Carpeta \"${curr.second}\" fijada")
+                                        }) { Text("★ Fijar") }
+                                    }
+                                    OutlinedButton(onClick = {
+                                        driveClient.disconnect()
+                                        driveConnected = false
+                                        driveEntries = emptyList()
+                                    }) { Text("Salir") }
+                                }
+
+                                LazyVerticalGrid(
+                                    columns = GridCells.Adaptive(124.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    items(driveEntries, key = { it.id }) { entry ->
+                                        Column(
+                                            modifier = Modifier.clickable {
+                                                if (entry.isFolder) {
+                                                    driveFolderStack = driveFolderStack + (entry.id to entry.name)
+                                                    scope.launch {
+                                                        driveEntries = runCatching {
+                                                            driveClient.listFolder(entry.id)
+                                                        }.getOrDefault(emptyList())
+                                                    }
+                                                } else {
+                                                    openManga(
+                                                        LibraryItem(
+                                                            id = "gdrive_${entry.id}",
+                                                            title = entry.name.substringBeforeLast('.'),
+                                                            sourceType = "gdrive",
+                                                            sourceId = "gdrive",
+                                                            pathOrId = entry.id,
+                                                            format = entry.format,
+                                                            coverUrl = entry.thumbnailUrl
+                                                        )
+                                                    )
+                                                }
+                                            },
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Card(
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (entry.thumbnailUrl.isNotBlank()) {
+                                                        AsyncImage(
+                                                            model = entry.thumbnailUrl,
+                                                            contentDescription = entry.name,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.fillMaxSize()
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            if (entry.isFolder) "CARPETA" else entry.format.uppercase(),
+                                                            fontSize = 11.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        color = Color(0xCC0A0A0A),
+                                                        modifier = Modifier
+                                                            .align(Alignment.BottomEnd)
+                                                            .padding(6.dp)
+                                                            .clickable { addDriveEntrySmart(entry) }
+                                                    ) {
+                                                        Text(
+                                                            "+ Bib",
+                                                            color = Color.White,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ---------- AJUSTES ----------
+                    3 -> {
+                        LazyColumn(
+                            contentPadding = PaddingValues(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Modo oscuro (Ink)")
+                                    Switch(checked = darkTheme, onCheckedChange = { darkTheme = it })
+                                }
+                            }
+                            item {
+                                Text("Google Drive Client Secret (OAuth)", style = MaterialTheme.typography.titleSmall)
+                                OutlinedTextField(
+                                    value = driveSecretInput,
+                                    onValueChange = { driveSecretInput = it },
+                                    placeholder = { Text("GOCSPX-...") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                                )
+                                Button(
+                                    onClick = {
+                                        driveClient.clientSecret = driveSecretInput
+                                        notify("Client Secret guardado")
+                                    },
+                                    modifier = Modifier.padding(top = 8.dp)
+                                ) { Text("Guardar secreto") }
+                            }
+                            item {
+                                Text("Añadir servidor OPDS", style = MaterialTheme.typography.titleSmall)
+                                OutlinedTextField(
+                                    value = opdsName,
+                                    onValueChange = { opdsName = it },
+                                    placeholder = { Text("Nombre (Komga / Kavita)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                                )
+                                OutlinedTextField(
+                                    value = opdsUrl,
+                                    onValueChange = { opdsUrl = it },
+                                    placeholder = { Text("https://.../opds/v1.2/catalog") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                                )
+                                Button(
+                                    onClick = {
+                                        if (opdsName.isNotBlank() && opdsUrl.isNotBlank()) {
+                                            val cfg = OpdsFeedConfig(
+                                                id = System.currentTimeMillis().toString(),
+                                                name = opdsName.trim(),
+                                                url = opdsUrl.trim()
+                                            )
+                                            registry.register(OpdsSource(cfg, context, localManager))
+                                            selectedSourceId = "opds_${cfg.id}"
+                                            opdsName = ""
+                                            opdsUrl = ""
+                                            sourceVersion++
+                                            notify("Servidor OPDS añadido")
+                                        }
+                                    },
+                                    modifier = Modifier.padding(top = 8.dp)
+                                ) { Text("Añadir OPDS") }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------- DETAIL SHEET ----------
+        val mangaDetail = selectedManga
+        if (mangaDetail != null) {
+            ModalBottomSheet(onDismissRequest = { selectedManga = null }) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(mangaDetail.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (chapters.isNotEmpty()) {
+                            Button(onClick = {
+                                val lastProg = latestProgressByManga[mangaDetail.id]
+                                val target = chapters.find { it.id == lastProg?.chapterId } ?: chapters.first()
+                                selectedManga = null
+                                openChapter(mangaDetail, target)
+                            }) { Text(if (latestProgressByManga.containsKey(mangaDetail.id)) "Continuar" else "Leer") }
+                        }
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                db.libraryDao().upsert(LibraryEntity.fromModel(mangaDetail))
+                                notify("Guardado en biblioteca")
+                            }
+                        }) { Text("+ Biblioteca") }
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                val lastCh = chapters.lastOrNull()
+                                val now = System.currentTimeMillis()
+                                db.progressDao().upsert(
+                                    ProgressEntity.fromModel(
+                                        ReadingProgress(
+                                            mangaId = mangaDetail.id,
+                                            chapterId = lastCh?.id ?: mangaDetail.id,
+                                            chapterTitle = lastCh?.title ?: mangaDetail.title,
+                                            pageIndex = (lastCh?.pageCount ?: 1).coerceAtLeast(1) - 1,
+                                            totalPages = (lastCh?.pageCount ?: 1).coerceAtLeast(1),
+                                            readingMode = defaultMode,
+                                            updatedAt = now
+                                        )
+                                    )
+                                )
+                                notify("Marcado como finalizado")
+                            }
+                        }) { Text("✓ Finalizado") }
+                    }
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(chapters, key = { it.id }) { ch ->
+                            Card(
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    selectedManga = null
+                                    openChapter(mangaDetail, ch)
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(ch.title, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (ch.isOffline) {
+                                        Text("OFFLINE", fontSize = 10.sp, color = Color(0xFF22C55E), fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

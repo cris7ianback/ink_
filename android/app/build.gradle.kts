@@ -14,8 +14,12 @@ android {
         applicationId = "com.cris7ianback.ink"
         minSdk = 26
         targetSdk = 36
-        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()) ?: 1
-        versionName = System.getenv("ANDROID_VERSION_NAME") ?: "1.0.0"
+        versionCode = (project.findProperty("versionCode")?.toString()?.toIntOrNull())
+            ?: (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull())
+            ?: 2
+        versionName = (project.findProperty("versionName")?.toString())
+            ?: System.getenv("ANDROID_VERSION_NAME")
+            ?: "1.0.1"
 
         val gdriveSecret = System.getenv("GDRIVE_CLIENT_SECRET") ?: ""
         buildConfigField("String", "GDRIVE_CLIENT_SECRET", "\"$gdriveSecret\"")

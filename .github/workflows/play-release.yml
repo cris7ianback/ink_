@@ -6,11 +6,11 @@ on:
       version_code:
         description: 'Version Code entero (subir +1 en cada envío a Play Console)'
         required: true
-        default: '1'
+        default: '2'
       version_name:
-        description: 'Version Name visible (ej. 1.0.0)'
+        description: 'Version Name visible (ej. 1.0.1)'
         required: true
-        default: '1.0.0'
+        default: '1.0.1'
 
 jobs:
   build-play-aab:
@@ -51,7 +51,7 @@ jobs:
           INK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           INK_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           INK_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: gradle bundlePlayRelease assemblePlayRelease --stacktrace
+        run: gradle bundlePlayRelease assemblePlayRelease -PversionCode=${{ github.event.inputs.version_code }} -PversionName=${{ github.event.inputs.version_name }} --no-configuration-cache --stacktrace
 
       - name: Prepare Play Store Artifacts
         shell: bash

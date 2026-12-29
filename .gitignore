@@ -31,3 +31,4 @@ android/local.properties
 .env.local
 credentials.json
 token.json
+ink-upload-base64.txt

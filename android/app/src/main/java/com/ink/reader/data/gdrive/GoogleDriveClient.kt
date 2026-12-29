@@ -398,9 +398,16 @@ class GoogleDriveClient(
         numbered
     }
 
-    suspend fun downloadToOfflineCache(fileId: String, format: String): File = withContext(Dispatchers.IO) {
+    suspend fun downloadToOfflineCache(
+        fileId: String,
+        format: String,
+        onProgress: ((Int) -> Unit)? = null
+    ): File = withContext(Dispatchers.IO) {
         val target = cacheFile(fileId, format)
-        if (target.exists() && target.length() > 0L) return@withContext target
+        if (target.exists() && target.length() > 0L) {
+            onProgress?.invoke(100)
+            return@withContext target
+        }
 
         val token = ensureAccessToken()
         val req = Request.Builder()
@@ -410,8 +417,29 @@ class GoogleDriveClient(
 
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("Drive download HTTP ${resp.code}")
+            val body = resp.body!!
+            val total = body.contentLength()
             val tmp = File(target.parentFile, "${target.name}.tmp")
-            FileOutputStream(tmp).use { out -> resp.body!!.byteStream().copyTo(out) }
+            onProgress?.invoke(1)
+            FileOutputStream(tmp).use { out ->
+                val buf = ByteArray(16 * 1024)
+                var readTotal = 0L
+                var lastPct = 1
+                val input = body.byteStream()
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    readTotal += n
+                    if (onProgress != null && total > 0L) {
+                        val pct = ((readTotal * 100L) / total).toInt().coerceIn(1, 100)
+                        if (pct - lastPct >= 3 || pct == 100) {
+                            lastPct = pct
+                            onProgress(pct)
+                        }
+                    }
+                }
+            }
             tmp.renameTo(target)
         }
         target

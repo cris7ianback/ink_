@@ -103,6 +103,8 @@ data class OpdsFeedConfig(
 
 data class PrefetchStatus(
     val active: Boolean = false,
+    val mangaId: String = "",
     val current: String = "",
+    val percent: Int = 0,
     val remaining: Int = 0
 )

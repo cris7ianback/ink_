@@ -147,35 +147,63 @@ fun InkApp() {
         }
     }
 
-    // Background offline prefetch queue (1 worker)
-    val prefetchChannel = remember { Channel<Chapter>(capacity = 200) }
+    // Priority background offline prefetch queue (1 worker; active manga jumps to front)
+    val prefetchLock = remember { Any() }
+    val prefetchQueue = remember { ArrayDeque<Chapter>() }
+    val prefetchSignal = remember { Channel<Unit>(capacity = Channel.CONFLATED) }
     val prefetchSeen = remember { mutableSetOf<String>() }
     var prefetchStatus by remember { mutableStateOf(PrefetchStatus()) }
-    var prefetchCount by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         launch(Dispatchers.IO) {
-            for (ch in prefetchChannel) {
+            while (true) {
+                val ch = synchronized(prefetchLock) { prefetchQueue.removeFirstOrNull() }
+                if (ch == null) {
+                    prefetchStatus = PrefetchStatus()
+                    prefetchSignal.receive()
+                    continue
+                }
                 if (ch.sourceType == "gdrive" && ch.format.isNotBlank() && ch.format != "folder") {
                     if (!driveClient.isCached(ch.pathOrId, ch.format)) {
-                        prefetchStatus = PrefetchStatus(true, ch.title, prefetchCount.coerceAtLeast(1))
-                        runCatching { driveClient.downloadToOfflineCache(ch.pathOrId, ch.format) }
+                        runCatching {
+                            driveClient.downloadToOfflineCache(ch.pathOrId, ch.format) { pct ->
+                                val rem = synchronized(prefetchLock) { prefetchQueue.size + 1 }
+                                prefetchStatus = PrefetchStatus(
+                                    active = true,
+                                    mangaId = ch.mangaId,
+                                    current = ch.title,
+                                    percent = pct,
+                                    remaining = rem
+                                )
+                            }
+                        }
                     }
                 }
-                prefetchCount = (prefetchCount - 1).coerceAtLeast(0)
-                if (prefetchCount == 0) {
+                val emptyNow = synchronized(prefetchLock) { prefetchQueue.isEmpty() }
+                if (emptyNow) {
                     prefetchStatus = PrefetchStatus()
                 }
             }
         }
     }
 
-    fun enqueueDrivePrefetch(ch: Chapter) {
+    fun enqueueDrivePrefetch(ch: Chapter, highPriority: Boolean = false) {
         if (ch.sourceType != "gdrive" || ch.format.isBlank() || ch.format == "folder") return
         if (driveClient.isCached(ch.pathOrId, ch.format)) return
-        if (!prefetchSeen.add(ch.pathOrId)) return
-        prefetchCount++
-        prefetchChannel.trySend(ch)
+        synchronized(prefetchLock) {
+            if (!prefetchSeen.add(ch.pathOrId)) {
+                if (highPriority) {
+                    val existing = prefetchQueue.indexOfFirst { it.pathOrId == ch.pathOrId }
+                    if (existing > 0) {
+                        val item = prefetchQueue.removeAt(existing)
+                        prefetchQueue.addFirst(item)
+                    }
+                }
+                return
+            }
+            if (highPriority) prefetchQueue.addFirst(ch) else prefetchQueue.addLast(ch)
+        }
+        prefetchSignal.trySend(Unit)
     }
 
     var darkTheme by remember { mutableStateOf(true) }
@@ -242,6 +270,8 @@ fun InkApp() {
         )
     }
     var driveEntries by remember { mutableStateOf<List<DriveEntry>>(emptyList()) }
+    var driveSelectMode by remember { mutableStateOf(false) }
+    var selectedDriveIds by remember { mutableStateOf(setOf<String>()) }
     var driveSecretInput by remember { mutableStateOf(driveClient.clientSecret) }
 
     // OPDS form
@@ -439,6 +469,72 @@ fun InkApp() {
         }
     }
 
+    val localPrefs = remember { context.getSharedPreferences("ink_local", android.content.Context.MODE_PRIVATE) }
+
+    fun saveLocalFolderUri(uriStr: String) {
+        val existing = localPrefs.getStringSet("folders", emptySet())?.toMutableSet() ?: mutableSetOf()
+        existing.add(uriStr)
+        localPrefs.edit().putStringSet("folders", existing).apply()
+    }
+
+    fun refreshLibrary() {
+        scope.launch(Dispatchers.IO) {
+            val beforeIds = db.libraryDao().getAll().map { it.id }.toSet()
+            var added = 0
+            // 1. Re-scan saved local folders
+            val savedFolders = localPrefs.getStringSet("folders", emptySet()).orEmpty()
+            for (u in savedFolders) {
+                val scanned = runCatching { localManager.scanFolderUri(android.net.Uri.parse(u)) }.getOrDefault(emptyList())
+                scanned.forEach { item ->
+                    if (item.id !in beforeIds) added++
+                    db.libraryDao().upsert(LibraryEntity.fromModel(item))
+                }
+            }
+            // 2. Re-scan pinned Google Drive folder if connected
+            val newDriveEntries = mutableListOf<DriveEntry>()
+            if (driveClient.isConnected() && driveClient.rootFolderId != "root") {
+                val entries = runCatching { driveClient.listFolder(driveClient.rootFolderId) }.getOrDefault(emptyList())
+                val now = System.currentTimeMillis()
+                entries.filter { it.isFolder || it.format == "cbz" || it.format == "zip" || it.format == "pdf" }
+                    .forEach { m ->
+                        val id = "gdrive_${m.id}"
+                        if (id !in beforeIds) {
+                            added++
+                            db.libraryDao().upsert(
+                                LibraryEntity.fromModel(
+                                    LibraryItem(
+                                        id = id,
+                                        title = m.name.substringBeforeLast('.'),
+                                        sourceType = "gdrive",
+                                        sourceId = "gdrive",
+                                        pathOrId = m.id,
+                                        format = m.format,
+                                        addedAt = now
+                                    )
+                                )
+                            )
+                            newDriveEntries.add(m)
+                        }
+                    }
+            }
+            // 3. Backfill missing covers for Drive items
+            val allAfter = db.libraryDao().getAll().map { it.toModel() }
+            val missingCovers = allAfter.filter { it.sourceType == "gdrive" && it.coverUrl.isBlank() }
+                .map { DriveEntry(it.pathOrId, it.title, "", it.format == "folder", it.format, false) }
+            val toFetch = (newDriveEntries + missingCovers).distinctBy { it.id }
+            if (toFetch.isNotEmpty()) {
+                fetchDriveCoversAndPrefetchAsync(toFetch)
+            }
+
+            syncProgress = 1f
+            syncDone = true
+            syncLabel = if (added > 0) "✓ Sincronizado · +$added manga(s) nuevo(s)" else "✓ Sincronizado · Todo al día"
+            delay(3200)
+            syncActive = false
+            syncDone = false
+        }
+    }
+
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             runCatching {
@@ -489,7 +585,7 @@ fun InkApp() {
             }.getOrDefault(emptyList())
             chapters = loaded
             if (item.sourceType == "gdrive") {
-                loaded.take(2).forEach { enqueueDrivePrefetch(it) }
+                loaded.take(2).reversed().forEach { enqueueDrivePrefetch(it, highPriority = true) }
             }
         }
     }
@@ -660,7 +756,7 @@ fun InkApp() {
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                "↓ Caché offline: ${prefetchStatus.current} (${prefetchStatus.remaining})",
+                                "↓ Caché offline: ${prefetchStatus.current} · ${prefetchStatus.percent}%",
                                 style = MaterialTheme.typography.labelSmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -915,7 +1011,29 @@ fun InkApp() {
                                                         }
                                                     }
 
-                                                    if (badge.pct > 0) {
+                                                    val isDownloadingCard = prefetchStatus.active && prefetchStatus.mangaId == item.id
+                                                    if (isDownloadingCard) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(999.dp),
+                                                            color = Color(0xEB2563EB),
+                                                            modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                                                        ) {
+                                                            Text(
+                                                                "↓ ${prefetchStatus.percent}%",
+                                                                color = Color.White,
+                                                                fontSize = 9.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                        LinearProgressIndicator(
+                                                            progress = { prefetchStatus.percent / 100f },
+                                                            color = Color(0xFF3B82F6),
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .align(Alignment.BottomCenter)
+                                                        )
+                                                    } else if (badge.pct > 0) {
                                                         LinearProgressIndicator(
                                                             progress = { badge.pct / 100f },
                                                             modifier = Modifier
@@ -1124,32 +1242,27 @@ fun InkApp() {
                                             openChapter(item, ch)
                                         }) { Text("▶ Leer ($driveImgCount)") }
                                     }
-                                    if (driveFolderStack.last().first != "root" && driveEntries.isNotEmpty() && driveImgCount == 0) {
-                                        Button(onClick = {
-                                            scope.launch {
-                                                val toImport = driveEntries.filter {
-                                                    it.isFolder || it.format == "cbz" || it.format == "zip" || it.format == "pdf"
+                                    if (driveEntries.isNotEmpty() && driveImgCount == 0) {
+                                        if (!driveSelectMode) {
+                                            Button(onClick = {
+                                                driveSelectMode = true
+                                                selectedDriveIds = emptySet()
+                                            }) { Text("☑ Elegir") }
+                                        } else {
+                                            Button(
+                                                enabled = selectedDriveIds.isNotEmpty(),
+                                                onClick = {
+                                                    val chosen = driveEntries.filter { it.id in selectedDriveIds }
+                                                    chosen.forEach { addDriveEntrySmart(it) }
+                                                    driveSelectMode = false
+                                                    selectedDriveIds = emptySet()
                                                 }
-                                                val now = System.currentTimeMillis()
-                                                toImport.forEach { m ->
-                                                    db.libraryDao().upsert(
-                                                        LibraryEntity.fromModel(
-                                                            LibraryItem(
-                                                                id = "gdrive_${m.id}",
-                                                                title = m.name.substringBeforeLast('.'),
-                                                                sourceType = "gdrive",
-                                                                sourceId = "gdrive",
-                                                                pathOrId = m.id,
-                                                                format = m.format,
-                                                                addedAt = now
-                                                            )
-                                                        )
-                                                    )
-                                                }
-                                                notify("${toImport.size} mangas importados — buscando portadas HD")
-                                                fetchDriveCoversAndPrefetchAsync(toImport)
-                                            }
-                                        }) { Text("+ Importar todos") }
+                                            ) { Text("+ Importar (${selectedDriveIds.size})") }
+                                            OutlinedButton(onClick = {
+                                                driveSelectMode = false
+                                                selectedDriveIds = emptySet()
+                                            }) { Text("Cancelar") }
+                                        }
                                     }
                                     if (driveFolderStack.last().first != "root") {
                                         OutlinedButton(onClick = {
@@ -1172,8 +1285,13 @@ fun InkApp() {
                                     verticalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
                                     items(driveEntries, key = { it.id }) { entry ->
+                                        val isSelected = entry.id in selectedDriveIds
                                         Column(
                                             modifier = Modifier.clickable {
+                                                if (driveSelectMode) {
+                                                    selectedDriveIds = if (isSelected) selectedDriveIds - entry.id else selectedDriveIds + entry.id
+                                                    return@clickable
+                                                }
                                                 if (entry.isFolder) {
                                                     driveFolderStack = driveFolderStack + (entry.id to entry.name)
                                                     scope.launch {
@@ -1199,7 +1317,9 @@ fun InkApp() {
                                         ) {
                                             Card(
                                                 shape = RoundedCornerShape(14.dp),
-                                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                                colors = CardDefaults.cardColors(
+                                                    containerColor = if (isSelected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface
+                                                )
                                             ) {
                                                 Box(
                                                     modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f),
@@ -1219,21 +1339,39 @@ fun InkApp() {
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                                         )
                                                     }
-                                                    Surface(
-                                                        shape = RoundedCornerShape(999.dp),
-                                                        color = Color(0xCC0A0A0A),
-                                                        modifier = Modifier
-                                                            .align(Alignment.BottomEnd)
-                                                            .padding(6.dp)
-                                                            .clickable { addDriveEntrySmart(entry) }
-                                                    ) {
-                                                        Text(
-                                                            "+ Bib",
-                                                            color = Color.White,
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                        )
+                                                    if (driveSelectMode) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(999.dp),
+                                                            color = if (isSelected) Color.White else Color(0xAA0A0A0A),
+                                                            modifier = Modifier
+                                                                .align(Alignment.TopEnd)
+                                                                .padding(6.dp)
+                                                        ) {
+                                                            Text(
+                                                                if (isSelected) "✓" else "○",
+                                                                color = if (isSelected) Color.Black else Color.White,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    } else {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(999.dp),
+                                                            color = Color(0xCC0A0A0A),
+                                                            modifier = Modifier
+                                                                .align(Alignment.BottomEnd)
+                                                                .padding(6.dp)
+                                                                .clickable { addDriveEntrySmart(entry) }
+                                                        ) {
+                                                            Text(
+                                                                "+ Bib",
+                                                                color = Color.White,
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }

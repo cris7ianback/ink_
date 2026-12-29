@@ -268,14 +268,24 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
                     ▶ Leer carpeta ({{ driveImageCount() }} págs)
                   </button>
                 }
-                @if (currentDriveFolderId() !== 'root' && driveEntries().length > 0 && driveImageCount() === 0) {
-                  <button class="btn btn-primary" (click)="importCurrentDriveFolder()" [disabled]="importingDrive()">
-                    {{ importingDrive() ? 'Importando portadas...' : '+ Importar todos a Biblioteca' }}
-                  </button>
+                @if (driveEntries().length > 0 && driveImageCount() === 0) {
+                  @if (!driveSelectMode()) {
+                    <button class="btn btn-primary" (click)="toggleDriveSelectMode()">
+                      ☑ Elegir carpetas
+                    </button>
+                  } @else {
+                    <button
+                      class="btn btn-primary"
+                      [disabled]="selectedDriveIds().size === 0 || importingDrive()"
+                      (click)="importSelectedDriveEntries()">
+                      {{ importingDrive() ? 'Importando...' : '+ Importar seleccionadas (' + selectedDriveIds().size + ')' }}
+                    </button>
+                    <button class="btn" (click)="toggleDriveSelectMode()">Cancelar</button>
+                  }
                 }
                 @if (currentDriveFolderId() !== 'root') {
                   <button class="btn" (click)="pinCurrentDriveFolderAsHome()">
-                    ★ Fijar carpeta de mangas
+                    ★ Fijar carpeta
                   </button>
                 }
                 <button class="btn" (click)="loadDriveFolder(currentDriveFolderId())">↻ Actualizar</button>
@@ -318,7 +328,11 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
 
             <div class="manga-grid">
               @for (entry of driveEntries(); track entry.id) {
-                <article class="manga-card" (click)="openDriveEntry(entry)">
+                @let isSel = selectedDriveIds().has(entry.id);
+                <article
+                  class="manga-card"
+                  [class.card-selected]="isSel"
+                  (click)="driveSelectMode() ? toggleSelectDriveEntry(entry.id) : openDriveEntry(entry)">
                   <div class="cover-wrap">
                     @if (driveEntryPreview(entry); as previewUrl) {
                       <img [src]="previewUrl" [alt]="entry.name" loading="lazy" />
@@ -328,23 +342,27 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
                       </div>
                     }
                     <span class="pill cover-badge">{{ entry.isFolder ? 'DIR' : entry.format }}</span>
-                    @if (entry.isCached) {
+                    @if (driveSelectMode()) {
+                      <span class="select-check" [class.checked]="isSel">{{ isSel ? '✓' : '' }}</span>
+                    } @else if (entry.isCached) {
                       <span class="pill status-badge status-done">Offline</span>
                     }
-                    <div class="drive-card-overlay" (click)="$event.stopPropagation()">
-                      @if (!entry.isFolder && entry.format !== 'image') {
-                        <button class="btn mini-card-btn" (click)="pinDriveOffline(entry)" title="Guardar offline">
-                          {{ entry.isCached ? '✓' : '↓' }}
+                    @if (!driveSelectMode()) {
+                      <div class="drive-card-overlay" (click)="$event.stopPropagation()">
+                        @if (!entry.isFolder && entry.format !== 'image') {
+                          <button class="btn mini-card-btn" (click)="pinDriveOffline(entry)" title="Guardar offline">
+                            {{ entry.isCached ? '✓' : '↓' }}
+                          </button>
+                        }
+                        <button class="btn mini-card-btn" (click)="saveDriveToLibrary(entry)" title="Añadir a Biblioteca">
+                          + Bib
                         </button>
-                      }
-                      <button class="btn mini-card-btn" (click)="saveDriveToLibrary(entry)" title="Añadir a Biblioteca">
-                        + Bib
-                      </button>
-                    </div>
+                      </div>
+                    }
                   </div>
                   <div class="card-meta">
                     <div class="card-title" [title]="entry.name">{{ entry.name }}</div>
-                    <div class="card-sub">{{ entry.isFolder ? 'Abrir carpeta' : entry.format.toUpperCase() }}</div>
+                    <div class="card-sub">{{ driveSelectMode() ? (isSel ? 'Seleccionada' : 'Toca para elegir') : (entry.isFolder ? 'Abrir carpeta' : entry.format.toUpperCase()) }}</div>
                   </div>
                 </article>
               }
@@ -1007,6 +1025,33 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
       opacity: 1;
     }
 
+    .card-selected .cover-wrap {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent);
+    }
+
+    .select-check {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 2px solid rgba(255, 255, 255, 0.75);
+      background: rgba(10, 10, 10, 0.72);
+      color: var(--accent-text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .select-check.checked {
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
     .mini-card-btn {
       padding: 4px 8px;
       font-size: 11px;
@@ -1404,6 +1449,8 @@ export class AppComponent implements OnInit {
   readonly driveEntries = signal<DriveEntry[]>([]);
   readonly connectingDrive = signal(false);
   readonly importingDrive = signal(false);
+  readonly driveSelectMode = signal(false);
+  readonly selectedDriveIds = signal<Set<string>>(new Set());
   readonly driveImageCount = computed(() => this.driveEntries().filter((e) => e.format === 'image').length);
 
   readonly selectedManga = signal<LibraryItem | null>(null);
@@ -1888,6 +1935,40 @@ export class AppComponent implements OnInit {
       return `/media/proxy?url=${encodeURIComponent(entry.thumbnailUrl)}`;
     }
     return '';
+  }
+
+  toggleDriveSelectMode(): void {
+    const next = !this.driveSelectMode();
+    this.driveSelectMode.set(next);
+    this.selectedDriveIds.set(new Set());
+  }
+
+  toggleSelectDriveEntry(id: string): void {
+    const next = new Set(this.selectedDriveIds());
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    this.selectedDriveIds.set(next);
+  }
+
+  async importSelectedDriveEntries(): Promise<void> {
+    const ids = this.selectedDriveIds();
+    const chosen = this.driveEntries().filter((e) => ids.has(e.id));
+    if (chosen.length === 0) return;
+    this.importingDrive.set(true);
+    try {
+      let latest = this.library();
+      for (const entry of chosen) {
+        latest = (await this.wails.addDriveItemToLibrary(entry)) ?? latest;
+      }
+      this.library.set(latest);
+      this.driveSelectMode.set(false);
+      this.selectedDriveIds.set(new Set());
+      this.notify(`${chosen.length} elemento(s) agregados — cargando portadas HD`);
+    } catch (e) {
+      this.notify(String(e));
+    } finally {
+      this.importingDrive.set(false);
+    }
   }
 
   async importCurrentDriveFolder(): Promise<void> {

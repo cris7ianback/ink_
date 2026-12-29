@@ -76,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.ink.reader.BuildConfig
 import com.ink.reader.R
 import com.ink.reader.data.db.ChapterTrackerEntity
 import com.ink.reader.data.db.InkDatabase
@@ -138,8 +139,10 @@ fun InkApp() {
     val mangadex = remember { MangaDexSource() }
     val registry = remember {
         SourceRegistry().apply {
-            register(anzmanga)
-            register(mangadex)
+            if (BuildConfig.INCLUDE_PUBLIC_SOURCES) {
+                register(anzmanga)
+                register(mangadex)
+            }
         }
     }
 
@@ -223,7 +226,7 @@ fun InkApp() {
     var readerError by remember { mutableStateOf<String?>(null) }
 
     // Explore state
-    var selectedSourceId by remember { mutableStateOf("anzmanga") }
+    var selectedSourceId by remember { mutableStateOf(if (BuildConfig.INCLUDE_PUBLIC_SOURCES) "anzmanga" else "") }
     var searchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<MangaSearchResult>>(emptyList()) }
     var sourceVersion by remember { mutableIntStateOf(0) }
@@ -280,7 +283,11 @@ fun InkApp() {
             for (e in entries) {
                 val title = e.name.substringBeforeLast('.')
                 val cover = fetchAniListCoverUrl(title)
-                    .ifBlank { runCatching { anzmanga.search(title, 1).firstOrNull()?.coverUrl.orEmpty() }.getOrDefault("") }
+                    .ifBlank {
+                        if (BuildConfig.INCLUDE_PUBLIC_SOURCES) {
+                            runCatching { anzmanga.search(title, 1).firstOrNull()?.coverUrl.orEmpty() }.getOrDefault("")
+                        } else ""
+                    }
                     .ifBlank { e.thumbnailUrl }
                 if (cover.isNotBlank()) {
                     db.libraryDao().updateCover("gdrive_${e.id}", cover)
@@ -583,7 +590,7 @@ fun InkApp() {
                             selected = activeTab == 1,
                             onClick = { activeTab = 1 },
                             icon = { Icon(Icons.Default.Explore, contentDescription = null) },
-                            label = { Text("Fuentes") }
+                            label = { Text(if (BuildConfig.INCLUDE_PUBLIC_SOURCES) "Fuentes" else "OPDS") }
                         )
                         NavigationBarItem(
                             selected = activeTab == 2,
@@ -699,7 +706,10 @@ fun InkApp() {
                                     ) {
                                         Text("Sin mangas aquí", style = MaterialTheme.typography.titleMedium)
                                         Text(
-                                            "Agrega una carpeta local, conecta Google Drive o explora AnzManga y MangaDex.",
+                                            if (BuildConfig.INCLUDE_PUBLIC_SOURCES)
+                                                "Agrega una carpeta local, conecta Google Drive o explora AnzManga y MangaDex."
+                                            else
+                                                "Agrega una carpeta local (.cbz, .zip, .pdf, imágenes), conecta Google Drive o añade un servidor OPDS.",
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Button(onClick = { folderPicker.launch(null) }) {
@@ -815,84 +825,105 @@ fun InkApp() {
                         }
                     }
 
-                    // ---------- FUENTES (AnzManga, MangaDex, OPDS) ----------
+                    // ---------- FUENTES / OPDS ----------
                     1 -> {
                         val allSources = remember(sourceVersion) { registry.list() }
-                        LaunchedEffect(selectedSourceId, sourceVersion) {
-                            searchResults = runCatching {
-                                registry.get(selectedSourceId)?.search(searchQuery).orEmpty()
-                            }.getOrDefault(emptyList())
-                        }
-                        Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                allSources.forEach { src ->
-                                    FilterChip(
-                                        selected = selectedSourceId == src.id,
-                                        onClick = { selectedSourceId = src.id },
-                                        label = { Text(src.name) }
+                        if (allSources.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.padding(24.dp)
+                                ) {
+                                    Text("Catálogos OPDS", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Conecta tu servidor propio de Komga, Kavita o Calibre-Web desde Ajustes para explorar tu biblioteca remota.",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
-                                    placeholder = { Text("Buscar manga...") },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Button(onClick = {
-                                    scope.launch {
-                                        searchResults = runCatching {
-                                            registry.get(selectedSourceId)?.search(searchQuery).orEmpty()
-                                        }.getOrDefault(emptyList())
+                                    Button(onClick = { activeTab = 3 }) {
+                                        Text("Añadir servidor OPDS")
                                     }
-                                }) {
-                                    Text("Buscar")
                                 }
                             }
-                            LazyVerticalGrid(
-                                columns = GridCells.Adaptive(124.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                items(searchResults, key = { "${it.sourceId}_${it.id}" }) { res ->
-                                    Column(
-                                        modifier = Modifier.clickable {
-                                            openManga(
-                                                LibraryItem(
-                                                    id = "${res.sourceId}_${res.id}",
-                                                    title = res.title,
-                                                    sourceType = res.sourceType,
-                                                    sourceId = res.sourceId,
-                                                    pathOrId = res.id,
-                                                    format = "remote",
-                                                    coverUrl = res.coverUrl,
-                                                    description = res.description,
-                                                    author = res.author
-                                                )
-                                            )
-                                        },
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .aspectRatio(2f / 3f)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(MaterialTheme.colorScheme.surface)
-                                        ) {
-                                            AsyncImage(
-                                                model = res.coverUrl,
-                                                contentDescription = res.title,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.fillMaxSize()
-                                            )
+                        } else {
+                            LaunchedEffect(selectedSourceId, sourceVersion) {
+                                val effectiveId = selectedSourceId.ifBlank { allSources.first().id }
+                                selectedSourceId = effectiveId
+                                searchResults = runCatching {
+                                    registry.get(effectiveId)?.search(searchQuery).orEmpty()
+                                }.getOrDefault(emptyList())
+                            }
+                            Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    allSources.forEach { src ->
+                                        FilterChip(
+                                            selected = selectedSourceId == src.id,
+                                            onClick = { selectedSourceId = src.id },
+                                            label = { Text(src.name) }
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedTextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        placeholder = { Text("Buscar en catálogo...") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(onClick = {
+                                        scope.launch {
+                                            searchResults = runCatching {
+                                                registry.get(selectedSourceId)?.search(searchQuery).orEmpty()
+                                            }.getOrDefault(emptyList())
                                         }
-                                        Text(res.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }) {
+                                        Text("Buscar")
+                                    }
+                                }
+                                LazyVerticalGrid(
+                                    columns = GridCells.Adaptive(124.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    items(searchResults, key = { "${it.sourceId}_${it.id}" }) { res ->
+                                        Column(
+                                            modifier = Modifier.clickable {
+                                                openManga(
+                                                    LibraryItem(
+                                                        id = "${res.sourceId}_${res.id}",
+                                                        title = res.title,
+                                                        sourceType = res.sourceType,
+                                                        sourceId = res.sourceId,
+                                                        pathOrId = res.id,
+                                                        format = "remote",
+                                                        coverUrl = res.coverUrl,
+                                                        description = res.description,
+                                                        author = res.author
+                                                    )
+                                                )
+                                            },
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .aspectRatio(2f / 3f)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(MaterialTheme.colorScheme.surface)
+                                            ) {
+                                                AsyncImage(
+                                                    model = res.coverUrl,
+                                                    contentDescription = res.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            }
+                                            Text(res.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
                                     }
                                 }
                             }

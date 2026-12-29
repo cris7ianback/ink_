@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Versión del release (ej. v0.1.0)'
+        description: 'Versión del release (ej. v0.2.0)'
         required: true
-        default: 'v0.1.0'
+        default: 'v0.2.0'
 
 permissions:
   contents: write
@@ -32,17 +32,17 @@ jobs:
         with:
           gradle-version: 8.11.1
 
-      - name: Build Android APK
+      - name: Build Android Full APK
         working-directory: android
         env:
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
-        run: gradle assembleDebug --stacktrace
+        run: gradle assembleFullDebug --stacktrace
 
       - name: Prepare APK asset
         shell: bash
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          cp android/app/build/outputs/apk/debug/app-debug.apk "Ink-${TAG}-android.apk"
+          cp android/app/build/outputs/apk/full/debug/app-full-debug.apk "Ink-${TAG}-android.apk"
 
       - name: Upload Android asset
         uses: actions/upload-artifact@v4

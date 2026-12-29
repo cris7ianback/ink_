@@ -11,13 +11,40 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.ink.reader"
+        applicationId = "com.cris7ianback.ink"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = (System.getenv("ANDROID_VERSION_CODE")?.toIntOrNull()) ?: 1
+        versionName = System.getenv("ANDROID_VERSION_NAME") ?: "1.0.0"
+
         val gdriveSecret = System.getenv("GDRIVE_CLIENT_SECRET") ?: ""
         buildConfigField("String", "GDRIVE_CLIENT_SECRET", "\"$gdriveSecret\"")
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("play") {
+            dimension = "distribution"
+            // Google Play Store compliant build: Local files, Google Drive, and user-added OPDS servers
+            buildConfigField("Boolean", "INCLUDE_PUBLIC_SOURCES", "false")
+        }
+        create("full") {
+            dimension = "distribution"
+            // Direct GitHub build: includes AnzManga and MangaDex connectors
+            buildConfigField("Boolean", "INCLUDE_PUBLIC_SOURCES", "true")
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            val keystorePath = System.getenv("INK_KEYSTORE_PATH")
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("INK_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("INK_KEY_ALIAS") ?: ""
+                keyPassword = System.getenv("INK_KEY_PASSWORD") ?: ""
+            }
+        }
     }
 
     buildTypes {
@@ -28,6 +55,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (!System.getenv("INK_KEYSTORE_PATH").isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         debug {
             applicationIdSuffix = ".debug"
@@ -46,6 +76,12 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    bundle {
+        language {
+            enableSplit = false
+        }
     }
 }
 

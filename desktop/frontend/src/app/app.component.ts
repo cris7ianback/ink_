@@ -94,6 +94,18 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
             </div>
           </header>
 
+          @if (syncBanner().visible) {
+            <div class="sync-banner" [class.sync-done]="syncBanner().done">
+              <div class="sync-row">
+                <span>{{ syncBanner().label }}</span>
+                <span>{{ syncBanner().percent }}%</span>
+              </div>
+              <div class="sync-track">
+                <div class="sync-fill" [style.width.%]="syncBanner().percent"></div>
+              </div>
+            </div>
+          }
+
           @if (continueReading().length > 0 && statusFilter() === 'all' && !libraryFilter().trim()) {
             <section class="continue-section">
               <div class="section-label">Continuar leyendo</div>
@@ -563,6 +575,46 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
 
     .continue-section {
       margin-bottom: 26px;
+    }
+
+    .sync-banner {
+      margin-bottom: 18px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 12px;
+    }
+
+    .sync-banner.sync-done {
+      border-color: rgba(34, 197, 94, 0.45);
+      color: var(--success);
+    }
+
+    .sync-row {
+      display: flex;
+      justify-content: space-between;
+      font-weight: 500;
+    }
+
+    .sync-track {
+      height: 4px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+    }
+
+    .sync-fill {
+      height: 100%;
+      background: var(--accent);
+      transition: width 0.25s ease;
+    }
+
+    .sync-banner.sync-done .sync-fill {
+      background: var(--success);
     }
 
     .section-label {
@@ -1334,6 +1386,12 @@ export class AppComponent implements OnInit {
     percent: 0,
     remaining: 0,
   });
+  readonly syncBanner = signal<{ visible: boolean; done: boolean; label: string; percent: number }>({
+    visible: false,
+    done: false,
+    label: '',
+    percent: 0,
+  });
   readonly cacheStats = signal<CacheStats | null>(null);
 
   readonly sources = signal<SourceInfo[]>([]);
@@ -1538,11 +1596,21 @@ export class AppComponent implements OnInit {
   }
 
   async rescanLocal(): Promise<void> {
+    const before = this.library().length;
+    this.syncBanner.set({ visible: true, done: false, label: 'Sincronizando carpetas locales y Google Drive...', percent: 35 });
     try {
       const items = await this.wails.scanLocalLibrary();
       this.library.set(items ?? []);
-      this.notify('Biblioteca actualizada');
+      const diff = (items?.length ?? 0) - before;
+      this.syncBanner.set({
+        visible: true,
+        done: true,
+        label: diff > 0 ? `✓ Sincronizado · +${diff} manga(s) nuevo(s)` : '✓ Sincronizado · Todo al día',
+        percent: 100,
+      });
+      setTimeout(() => this.syncBanner.set({ visible: false, done: false, label: '', percent: 0 }), 3200);
     } catch (e) {
+      this.syncBanner.set({ visible: false, done: false, label: '', percent: 0 });
       this.notify(String(e));
     }
   }

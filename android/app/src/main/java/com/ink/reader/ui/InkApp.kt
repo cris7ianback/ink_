@@ -363,8 +363,20 @@ fun InkApp() {
         localPrefs.edit().putStringSet("folders", existing).apply()
     }
 
+    // Sync progress bar state
+    var syncActive by remember { mutableStateOf(false) }
+    var syncDone by remember { mutableStateOf(false) }
+    var syncLabel by remember { mutableStateOf("") }
+    var syncProgress by remember { mutableStateOf(0f) }
+
     fun refreshLibrary() {
+        if (syncActive) return
         scope.launch(Dispatchers.IO) {
+            syncActive = true
+            syncDone = false
+            syncProgress = 0.1f
+            syncLabel = "Escaneando carpetas locales..."
+
             val beforeIds = db.libraryDao().getAll().map { it.id }.toSet()
             var added = 0
             // 1. Re-scan saved local folders
@@ -376,9 +388,12 @@ fun InkApp() {
                     db.libraryDao().upsert(LibraryEntity.fromModel(item))
                 }
             }
+            syncProgress = 0.45f
+
             // 2. Re-scan pinned Google Drive folder if connected
             val newDriveEntries = mutableListOf<DriveEntry>()
             if (driveClient.isConnected() && driveClient.rootFolderId != "root") {
+                syncLabel = "Sincronizando Google Drive..."
                 val entries = runCatching { driveClient.listFolder(driveClient.rootFolderId) }.getOrDefault(emptyList())
                 val now = System.currentTimeMillis()
                 entries.filter { it.isFolder || it.format == "cbz" || it.format == "zip" || it.format == "pdf" }
@@ -403,15 +418,24 @@ fun InkApp() {
                         }
                     }
             }
+            syncProgress = 0.75f
+
             // 3. Backfill missing covers for Drive items
             val allAfter = db.libraryDao().getAll().map { it.toModel() }
             val missingCovers = allAfter.filter { it.sourceType == "gdrive" && it.coverUrl.isBlank() }
                 .map { DriveEntry(it.pathOrId, it.title, "", it.format == "folder", it.format, false) }
             val toFetch = (newDriveEntries + missingCovers).distinctBy { it.id }
             if (toFetch.isNotEmpty()) {
+                syncLabel = "Buscando ${toFetch.size} portada(s) HD..."
                 fetchDriveCoversAndPrefetchAsync(toFetch)
             }
-            notify(if (added > 0) "Biblioteca actualizada (+$added nuevo(s))" else "Biblioteca al día")
+
+            syncProgress = 1f
+            syncDone = true
+            syncLabel = if (added > 0) "✓ Sincronizado · +$added manga(s) nuevo(s)" else "✓ Sincronizado · Todo al día"
+            delay(3200)
+            syncActive = false
+            syncDone = false
         }
     }
 
@@ -687,6 +711,31 @@ fun InkApp() {
                     // ---------- BIBLIOTECA ----------
                     0 -> {
                         Column(modifier = Modifier.fillMaxSize()) {
+                            if (syncActive) {
+                                Surface(
+                                    color = if (syncDone) Color(0x2222C55E) else MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            syncLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (syncDone) Color(0xFF22C55E) else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        LinearProgressIndicator(
+                                            progress = { syncProgress },
+                                            color = if (syncDone) Color(0xFF22C55E) else MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

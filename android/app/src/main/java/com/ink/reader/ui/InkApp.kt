@@ -87,6 +87,7 @@ import com.ink.reader.data.gdrive.GoogleDriveClient
 import com.ink.reader.data.local.LocalLibraryManager
 import com.ink.reader.data.model.Chapter
 import com.ink.reader.data.model.ChapterUpdate
+import com.ink.reader.data.model.CustomSourceConfig
 import com.ink.reader.data.model.DriveEntry
 import com.ink.reader.data.model.LibraryItem
 import com.ink.reader.data.model.MangaSearchResult
@@ -96,6 +97,7 @@ import com.ink.reader.data.model.PrefetchStatus
 import com.ink.reader.data.model.ReadingMode
 import com.ink.reader.data.model.ReadingProgress
 import com.ink.reader.data.sources.AnzMangaSource
+import com.ink.reader.data.sources.CustomWebSource
 import com.ink.reader.data.sources.MangaDexSource
 import com.ink.reader.data.sources.OpdsSource
 import com.ink.reader.data.sources.SourceRegistry
@@ -136,6 +138,16 @@ fun InkApp() {
     val db = remember { InkDatabase.get(context) }
     val localManager = remember { LocalLibraryManager(context) }
     val driveClient = remember { GoogleDriveClient(context, localManager) }
+    val customSrcPrefs = remember { context.getSharedPreferences("ink_custom_sources", android.content.Context.MODE_PRIVATE) }
+    var customSources by remember {
+        val raw = customSrcPrefs.getStringSet("list", emptySet()).orEmpty()
+        val parsed = raw.mapNotNull { line ->
+            val parts = line.split("||")
+            if (parts.size >= 3) CustomSourceConfig(parts[0], parts[1], parts[2]) else null
+        }
+        mutableStateOf(parsed)
+    }
+
     val anzmanga = remember { AnzMangaSource() }
     val mangadex = remember { MangaDexSource() }
     val registry = remember {
@@ -144,6 +156,7 @@ fun InkApp() {
                 register(anzmanga)
                 register(mangadex)
             }
+            customSources.forEach { register(CustomWebSource(it)) }
         }
     }
 
@@ -274,9 +287,11 @@ fun InkApp() {
     var selectedDriveIds by remember { mutableStateOf(setOf<String>()) }
     var driveSecretInput by remember { mutableStateOf(driveClient.clientSecret) }
 
-    // OPDS form
+    // OPDS & Custom Web Source forms
     var opdsName by remember { mutableStateOf("") }
     var opdsUrl by remember { mutableStateOf("") }
+    var customSrcName by remember { mutableStateOf("") }
+    var customSrcUrl by remember { mutableStateOf("") }
 
     fun notify(msg: String) {
         scope.launch { snackbarHostState.showSnackbar(msg) }
@@ -1415,6 +1430,70 @@ fun InkApp() {
                                     },
                                     modifier = Modifier.padding(top = 8.dp)
                                 ) { Text("Guardar secreto") }
+                            }
+                            item {
+                                Text("Añadir fuente web de mangas", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Compatible con sitios como anzmangashd.com, MyMangaReader y Madara.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                OutlinedTextField(
+                                    value = customSrcName,
+                                    onValueChange = { customSrcName = it },
+                                    placeholder = { Text("Nombre (ej. AnzMangasHD)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                                )
+                                OutlinedTextField(
+                                    value = customSrcUrl,
+                                    onValueChange = { customSrcUrl = it },
+                                    placeholder = { Text("https://www.anzmangashd.com/") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                                )
+                                Button(
+                                    onClick = {
+                                        if (customSrcName.isNotBlank() && customSrcUrl.isNotBlank()) {
+                                            val cfg = CustomSourceConfig(
+                                                id = System.currentTimeMillis().toString(),
+                                                name = customSrcName.trim(),
+                                                baseUrl = customSrcUrl.trim()
+                                            )
+                                            val updated = customSources + cfg
+                                            customSources = updated
+                                            customSrcPrefs.edit()
+                                                .putStringSet("list", updated.map { "${it.id}||${it.name}||${it.baseUrl}" }.toSet())
+                                                .apply()
+                                            registry.register(CustomWebSource(cfg))
+                                            selectedSourceId = "web_${cfg.id}"
+                                            customSrcName = ""
+                                            customSrcUrl = ""
+                                            sourceVersion++
+                                            notify("Fuente \"${cfg.name}\" añadida")
+                                        }
+                                    },
+                                    modifier = Modifier.padding(top = 8.dp)
+                                ) { Text("+ Añadir fuente web") }
+                                customSources.forEach { cs ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("${cs.name} (${cs.baseUrl})", modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+                                        OutlinedButton(onClick = {
+                                            val updated = customSources.filterNot { it.id == cs.id }
+                                            customSources = updated
+                                            customSrcPrefs.edit()
+                                                .putStringSet("list", updated.map { "${it.id}||${it.name}||${it.baseUrl}" }.toSet())
+                                                .apply()
+                                            registry.unregister("web_${cs.id}")
+                                            sourceVersion++
+                                            notify("Fuente eliminada")
+                                        }) { Text("Quitar") }
+                                    }
+                                }
                             }
                             item {
                                 Text("Añadir servidor OPDS", style = MaterialTheme.typography.titleSmall)

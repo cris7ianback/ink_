@@ -56,18 +56,25 @@ type OPDSFeed struct {
 	Password string `json:"password"`
 }
 
+type CustomSource struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	BaseURL string `json:"baseUrl"`
+}
+
 type AppSettings struct {
-	Theme              string     `json:"theme"`              // "dark", "light"
-	DefaultReadingMode string     `json:"defaultReadingMode"` // "webtoon", "rtl", "ltr"
-	DefaultZoomMode    string     `json:"defaultZoomMode"`    // "fit-width", "fit-height", "original"
-	LocalFolders       []string   `json:"localFolders"`
-	GDriveClientID       string     `json:"gdriveClientId"`
-	GDriveClientSecret   string     `json:"gdriveClientSecret"`
-	GDriveConnected      bool       `json:"gdriveConnected"`
-	GDriveRootFolderID   string     `json:"gdriveRootFolderId"`
-	GDriveRootFolderName string     `json:"gdriveRootFolderName"`
-	MangaDexLanguages  []string   `json:"mangadexLanguages"`
-	OPDSFeeds          []OPDSFeed `json:"opdsFeeds"`
+	Theme                string         `json:"theme"`              // "dark", "light"
+	DefaultReadingMode   string         `json:"defaultReadingMode"` // "webtoon", "rtl", "ltr"
+	DefaultZoomMode      string         `json:"defaultZoomMode"`    // "fit-width", "fit-height", "original"
+	LocalFolders         []string       `json:"localFolders"`
+	GDriveClientID       string         `json:"gdriveClientId"`
+	GDriveClientSecret   string         `json:"gdriveClientSecret"`
+	GDriveConnected      bool           `json:"gdriveConnected"`
+	GDriveRootFolderID   string         `json:"gdriveRootFolderId"`
+	GDriveRootFolderName string         `json:"gdriveRootFolderName"`
+	MangaDexLanguages    []string       `json:"mangadexLanguages"`
+	OPDSFeeds            []OPDSFeed     `json:"opdsFeeds"`
+	CustomSources        []CustomSource `json:"customSources"`
 }
 
 type DriveEntry struct {

@@ -68,6 +68,9 @@ func (a *App) startup(ctx context.Context) {
 	for _, feed := range settings.OPDSFeeds {
 		a.registry.Register(sources.NewOPDS(feed, a.cache))
 	}
+	for _, cs := range settings.CustomSources {
+		a.registry.Register(sources.NewCustomWeb(cs))
+	}
 
 	// Priority background offline prefetch queue (1 worker; active manga jumps to front)
 	a.prefetchCond = sync.NewCond(&a.prefetchMu)
@@ -115,14 +118,17 @@ func (a *App) SaveSettings(settings models.AppSettings) (models.AppSettings, err
 		return settings, err
 	}
 	a.mangadex.SetLanguages(settings.MangaDexLanguages)
-	// Refresh OPDS sources
+	// Refresh OPDS and custom web sources
 	for _, info := range a.registry.List() {
-		if info.Type == "opds" {
+		if info.Type == "opds" || info.Type == "web" {
 			a.registry.Unregister(info.ID)
 		}
 	}
 	for _, feed := range settings.OPDSFeeds {
 		a.registry.Register(sources.NewOPDS(feed, a.cache))
+	}
+	for _, cs := range settings.CustomSources {
+		a.registry.Register(sources.NewCustomWeb(cs))
 	}
 	settings.GDriveConnected = a.gdrive.IsConnected()
 	return settings, nil
@@ -512,6 +518,42 @@ func (a *App) RemoveOPDSFeed(feedID string) ([]models.SourceInfo, error) {
 		}
 	}
 	settings.OPDSFeeds = filtered
+	if _, err := a.SaveSettings(settings); err != nil {
+		return nil, err
+	}
+	return a.registry.List(), nil
+}
+
+func (a *App) AddCustomSource(name, baseURL string) ([]models.SourceInfo, error) {
+	settings, err := a.store.GetSettings()
+	if err != nil {
+		return nil, err
+	}
+	cs := models.CustomSource{
+		ID:      fmt.Sprintf("%d", time.Now().UnixNano()),
+		Name:    strings.TrimSpace(name),
+		BaseURL: strings.TrimSpace(baseURL),
+	}
+	settings.CustomSources = append(settings.CustomSources, cs)
+	if _, err := a.SaveSettings(settings); err != nil {
+		return nil, err
+	}
+	return a.registry.List(), nil
+}
+
+func (a *App) RemoveCustomSource(sourceID string) ([]models.SourceInfo, error) {
+	settings, err := a.store.GetSettings()
+	if err != nil {
+		return nil, err
+	}
+	cleanID := strings.TrimPrefix(sourceID, "web_")
+	filtered := []models.CustomSource{}
+	for _, cs := range settings.CustomSources {
+		if cs.ID != cleanID {
+			filtered = append(filtered, cs)
+		}
+	}
+	settings.CustomSources = filtered
 	if _, err := a.SaveSettings(settings); err != nil {
 		return nil, err
 	}

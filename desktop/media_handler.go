@@ -107,8 +107,8 @@ func (a *App) mediaHandler() http.Handler {
 			}
 			req.Header.Set("User-Agent", "InkMangaReader/0.1")
 			req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
-			if strings.Contains(target, "anzmanga25.com") {
-				req.Header.Set("Referer", "https://www.anzmanga25.com/")
+			if parsed, err := req.URL.Parse(target); err == nil && parsed.Host != "" {
+				req.Header.Set("Referer", parsed.Scheme+"://"+parsed.Host+"/")
 			}
 			resp, err := proxyClient.Do(req)
 			if err != nil {

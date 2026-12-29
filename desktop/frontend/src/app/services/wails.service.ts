@@ -100,6 +100,14 @@ export class WailsService {
     return this.call<SourceInfo[]>('RemoveOPDSFeed', feedId);
   }
 
+  addCustomSource(name: string, baseUrl: string): Promise<SourceInfo[]> {
+    return this.call<SourceInfo[]>('AddCustomSource', name, baseUrl);
+  }
+
+  removeCustomSource(sourceId: string): Promise<SourceInfo[]> {
+    return this.call<SourceInfo[]>('RemoveCustomSource', sourceId);
+  }
+
   openExternalURL(url: string): Promise<void> {
     return this.call<void>('OpenExternalURL', url);
   }

@@ -101,6 +101,12 @@ data class OpdsFeedConfig(
     val password: String = ""
 )
 
+data class CustomSourceConfig(
+    val id: String,
+    val name: String,
+    val baseUrl: String
+)
+
 data class PrefetchStatus(
     val active: Boolean = false,
     val mangaId: String = "",

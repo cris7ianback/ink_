@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Xml
 import com.ink.reader.data.local.LocalLibraryManager
 import com.ink.reader.data.model.Chapter
+import com.ink.reader.data.model.CustomSourceConfig
 import com.ink.reader.data.model.MangaSearchResult
 import com.ink.reader.data.model.OpdsFeedConfig
 import com.ink.reader.data.model.PageItem
@@ -504,5 +505,160 @@ class OpdsSource(
         }
         if (fmt == "pdf") localManager.renderPdfPages(file)
         else localManager.extractZipPages(file)
+    }
+}
+
+/**
+ * Universal user-added web manga source (supports MyMangaReaderCMS like anzmangashd.com,
+ * WordPress Madara sites, and generic HTML manga pages).
+ */
+class CustomWebSource(private val config: CustomSourceConfig) : MangaSource {
+
+    private val baseUrl = config.baseUrl.trim().trimEnd('/').let {
+        if (it.isNotBlank() && !it.startsWith("http://") && !it.startsWith("https://")) "https://$it" else it
+    }
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .build()
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private val linkRegex = Regex("""href="(https?://[^"]+/manga/([a-zA-Z0-9\-_]+)/?)"[^>]*>\s*([^<]{2,90})""")
+    private val imgDataSrcRegex = Regex("""<img[^>]+(?:data-src|data-lazy-src|data-original)\s*=\s*['"]\s*(https?://[^'"]+?)\s*['"]""")
+    private val imgSrcRegex = Regex("""<img[^>]+class=['"][^'"]*(?:wp-manga-chapter-img|img-responsive|reading-content)[^'"]*['"][^>]+src\s*=\s*['"]\s*(https?://[^'"]+?)\s*['"]""")
+
+    override val info = SourceInfo(
+        id = "web_${config.id}",
+        name = config.name,
+        type = "web",
+        description = "Fuente web ($baseUrl)"
+    )
+
+    private fun fetchText(url: String): String {
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "InkMangaReader/0.1")
+            .header("Referer", "$baseUrl/")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("${config.name} HTTP ${resp.code}")
+            return resp.body?.string().orEmpty()
+        }
+    }
+
+    override suspend fun search(query: String, page: Int): List<MangaSearchResult> = withContext(Dispatchers.IO) {
+        val q = query.trim()
+        // 1. Try MyMangaReaderCMS JSON search (/search?query=...)
+        if (q.isNotBlank()) {
+            val searchUrl = "$baseUrl/search".toHttpUrlOrNull()?.newBuilder()
+                ?.addQueryParameter("query", q)
+                ?.build()
+                ?.toString()
+            if (searchUrl != null) {
+                val parsed = runCatching {
+                    val body = fetchText(searchUrl)
+                    val root = json.parseToJsonElement(body).jsonObject
+                    val arr = root["suggestions"]?.jsonArray ?: return@runCatching emptyList()
+                    arr.mapNotNull { el ->
+                        val obj = el.jsonObject
+                        val slug = obj["data"]?.jsonPrimitive?.content?.trim().orEmpty()
+                        val title = obj["value"]?.jsonPrimitive?.content?.trim().orEmpty()
+                        if (slug.isBlank()) return@mapNotNull null
+                        MangaSearchResult(
+                            id = "$baseUrl/manga/$slug",
+                            sourceId = info.id,
+                            sourceType = "web",
+                            title = title,
+                            coverUrl = "$baseUrl/uploads/manga/$slug/cover/cover_250x350.jpg",
+                            status = config.name
+                        )
+                    }
+                }.getOrDefault(emptyList())
+                if (parsed.isNotEmpty()) return@withContext parsed
+            }
+        }
+
+        // 2. Homepage or Madara WP search
+        val target = if (q.isBlank()) baseUrl else {
+            "$baseUrl/".toHttpUrlOrNull()?.newBuilder()
+                ?.addQueryParameter("s", q)
+                ?.addQueryParameter("post_type", "wp-manga")
+                ?.build()
+                ?.toString() ?: baseUrl
+        }
+        val html = fetchText(target)
+        val seen = mutableSetOf<String>()
+        val out = mutableListOf<MangaSearchResult>()
+        linkRegex.findAll(html).forEach { m ->
+            val mangaUrl = m.groupValues[1].trimEnd('/')
+            val slug = m.groupValues[2].trim()
+            val title = m.groupValues[3].trim()
+            if (slug.isNotBlank() && title.isNotBlank() && seen.add(slug)) {
+                out.add(
+                    MangaSearchResult(
+                        id = mangaUrl,
+                        sourceId = info.id,
+                        sourceType = "web",
+                        title = title,
+                        coverUrl = "$baseUrl/uploads/manga/$slug/cover/cover_250x350.jpg",
+                        status = config.name
+                    )
+                )
+            }
+        }
+        out.take(30)
+    }
+
+    override suspend fun getChapters(mangaId: String): List<Chapter> = withContext(Dispatchers.IO) {
+        val mangaUrl = if (mangaId.startsWith("http")) mangaId else "$baseUrl/manga/${mangaId.trimStart('/')}"
+        val html = fetchText(mangaUrl)
+        val clean = mangaUrl.trimEnd('/')
+        val re = Regex("""href="(${Regex.escape(clean)}/([^"/#?]+)/?)"""")
+        val seen = mutableSetOf<String>()
+        val chapters = mutableListOf<Chapter>()
+        re.findAll(html).forEach { m ->
+            val chUrl = m.groupValues[1].trimEnd('/')
+            val slug = m.groupValues[2].trim()
+            if (slug.isNotBlank() && slug != "feed" && seen.add(slug)) {
+                val num = Regex("""[0-9]+(?:\.[0-9]+)?""").find(slug.replace("-", "."))?.value?.toDoubleOrNull() ?: 0.0
+                val title = if (slug.lowercase().startsWith("capitulo") || slug.lowercase().startsWith("chapter")) {
+                    slug.replace("-", " ")
+                } else {
+                    "Capítulo $slug"
+                }
+                chapters.add(
+                    Chapter(
+                        id = chUrl,
+                        mangaId = mangaId,
+                        title = title,
+                        number = num,
+                        sourceType = "web",
+                        sourceId = info.id,
+                        pathOrId = chUrl,
+                        format = "remote"
+                    )
+                )
+            }
+        }
+        chapters.sortedWith(compareBy<Chapter> { it.number }.thenBy(LocalLibraryManager.NaturalComparator) { it.title })
+    }
+
+    override suspend fun getPages(chapterId: String): List<PageItem> = withContext(Dispatchers.IO) {
+        val url = if (chapterId.startsWith("http")) chapterId else "$baseUrl/${chapterId.trimStart('/')}"
+        val html = fetchText(url)
+        val seen = mutableSetOf<String>()
+        val urls = mutableListOf<String>()
+        fun add(raw: String) {
+            val u = raw.trim()
+            val low = u.lowercase()
+            if (u.isNotBlank() && !low.contains("logo") && !low.contains("avatar") && seen.add(u)) {
+                urls.add(u)
+            }
+        }
+        imgDataSrcRegex.findAll(html).forEach { add(it.groupValues[1]) }
+        if (urls.isEmpty()) {
+            imgSrcRegex.findAll(html).forEach { add(it.groupValues[1]) }
+        }
+        urls.mapIndexed { idx, img -> PageItem(idx, img, "Página ${idx + 1}") }
     }
 }

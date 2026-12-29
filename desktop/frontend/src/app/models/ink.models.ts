@@ -58,6 +58,12 @@ export interface OPDSFeed {
   password: string;
 }
 
+export interface CustomSource {
+  id: string;
+  name: string;
+  baseUrl: string;
+}
+
 export interface AppSettings {
   theme: ThemeMode;
   defaultReadingMode: ReadingMode;
@@ -70,6 +76,7 @@ export interface AppSettings {
   gdriveRootFolderName?: string;
   mangadexLanguages: string[];
   opdsFeeds: OPDSFeed[];
+  customSources?: CustomSource[];
 }
 
 export interface DriveEntry {

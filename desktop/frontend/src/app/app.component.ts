@@ -426,6 +426,24 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
             </section>
 
             <section class="settings-card">
+              <h3>Fuentes web personalizadas</h3>
+              <p class="card-desc">Agrega cualquier página de mangas compatible (ej. anzmangashd.com, sitios MyMangaReader o Madara).</p>
+              <div class="opds-form">
+                <input class="input" [(ngModel)]="newCustomSourceName" placeholder="Nombre (ej. AnzMangasHD)" />
+                <input class="input" [(ngModel)]="newCustomSourceUrl" placeholder="URL (ej. https://www.anzmangashd.com/)" />
+                <button class="btn btn-primary" (click)="addCustomSource()">+ Añadir fuente web</button>
+              </div>
+              <div class="mini-list">
+                @for (cs of settingsForm.customSources ?? []; track cs.id) {
+                  <div class="mini-row">
+                    <span>{{ cs.name }} <small>({{ cs.baseUrl }})</small></span>
+                    <button class="btn btn-danger" (click)="removeCustomSource(cs.id)">Quitar</button>
+                  </div>
+                }
+              </div>
+            </section>
+
+            <section class="settings-card">
               <h3>Servidores OPDS</h3>
               <div class="opds-form">
                 <input class="input" [(ngModel)]="newOpdsName" placeholder="Nombre (ej. Komga / Kavita)" />
@@ -1417,6 +1435,8 @@ export class AppComponent implements OnInit {
   newOpdsUrl = '';
   newOpdsUser = '';
   newOpdsPass = '';
+  newCustomSourceName = '';
+  newCustomSourceUrl = '';
 
   readonly library = signal<LibraryItem[]>([]);
   readonly libraryFilter = signal('');
@@ -2006,6 +2026,27 @@ export class AppComponent implements OnInit {
     this.settingsForm = structuredClone(saved);
     this.sources.set(await this.wails.listSources());
     if (showToast) this.notify('Ajustes guardados');
+  }
+
+  async addCustomSource(): Promise<void> {
+    if (!this.newCustomSourceName.trim() || !this.newCustomSourceUrl.trim()) return;
+    const srcs = await this.wails.addCustomSource(this.newCustomSourceName, this.newCustomSourceUrl);
+    this.sources.set(srcs);
+    const s = await this.wails.getSettings();
+    this.settings.set(s);
+    this.settingsForm = structuredClone(s);
+    this.newCustomSourceName = '';
+    this.newCustomSourceUrl = '';
+    this.notify('Fuente web añadida');
+  }
+
+  async removeCustomSource(id: string): Promise<void> {
+    const srcs = await this.wails.removeCustomSource(id);
+    this.sources.set(srcs);
+    const s = await this.wails.getSettings();
+    this.settings.set(s);
+    this.settingsForm = structuredClone(s);
+    this.notify('Fuente web eliminada');
   }
 
   async addOpds(): Promise<void> {

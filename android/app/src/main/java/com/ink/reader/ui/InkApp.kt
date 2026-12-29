@@ -984,6 +984,59 @@ fun InkApp() {
                                         }) { Text("← Subir") }
                                     }
                                     Text(driveFolderStack.last().second, fontWeight = FontWeight.SemiBold)
+                                    val driveImgCount = driveEntries.count { it.format == "image" }
+                                    if (driveImgCount > 0) {
+                                        Button(onClick = {
+                                            val curr = driveFolderStack.last()
+                                            val item = LibraryItem(
+                                                id = "gdrive_${curr.first}",
+                                                title = curr.second,
+                                                sourceType = "gdrive",
+                                                sourceId = "gdrive",
+                                                pathOrId = curr.first,
+                                                format = "folder"
+                                            )
+                                            val ch = Chapter(
+                                                id = curr.first,
+                                                mangaId = item.id,
+                                                title = curr.second,
+                                                sourceType = "gdrive",
+                                                sourceId = "gdrive",
+                                                pathOrId = curr.first,
+                                                format = "folder",
+                                                pageCount = driveImgCount
+                                            )
+                                            chapters = listOf(ch)
+                                            openChapter(item, ch)
+                                        }) { Text("▶ Leer ($driveImgCount)") }
+                                    }
+                                    if (driveFolderStack.last().first != "root" && driveEntries.isNotEmpty() && driveImgCount == 0) {
+                                        Button(onClick = {
+                                            scope.launch {
+                                                val toImport = driveEntries.filter {
+                                                    it.isFolder || it.format == "cbz" || it.format == "zip" || it.format == "pdf"
+                                                }
+                                                val now = System.currentTimeMillis()
+                                                toImport.forEach { m ->
+                                                    db.libraryDao().upsert(
+                                                        LibraryEntity.fromModel(
+                                                            LibraryItem(
+                                                                id = "gdrive_${m.id}",
+                                                                title = m.name.substringBeforeLast('.'),
+                                                                sourceType = "gdrive",
+                                                                sourceId = "gdrive",
+                                                                pathOrId = m.id,
+                                                                format = m.format,
+                                                                addedAt = now
+                                                            )
+                                                        )
+                                                    )
+                                                }
+                                                notify("${toImport.size} mangas importados — buscando portadas HD")
+                                                fetchDriveCoversAndPrefetchAsync(toImport)
+                                            }
+                                        }) { Text("+ Importar todos") }
+                                    }
                                     if (driveFolderStack.last().first != "root") {
                                         OutlinedButton(onClick = {
                                             val curr = driveFolderStack.last()

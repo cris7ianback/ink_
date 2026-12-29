@@ -555,10 +555,10 @@ class CustomWebSource(private val config: CustomSourceConfig) : MangaSource {
                 ?.build()
                 ?.toString()
             if (searchUrl != null) {
-                val parsed = runCatching {
+                val parsed: List<MangaSearchResult> = runCatching {
                     val body = fetchText(searchUrl)
                     val root = json.parseToJsonElement(body).jsonObject
-                    val arr = root["suggestions"]?.jsonArray ?: return@runCatching emptyList()
+                    val arr = root["suggestions"]?.jsonArray ?: return@runCatching emptyList<MangaSearchResult>()
                     arr.mapNotNull { el ->
                         val obj = el.jsonObject
                         val slug = obj["data"]?.jsonPrimitive?.content?.trim().orEmpty()

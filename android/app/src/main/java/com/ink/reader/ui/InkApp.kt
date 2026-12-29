@@ -203,6 +203,7 @@ fun InkApp() {
     fun enqueueDrivePrefetch(ch: Chapter, highPriority: Boolean = false) {
         if (ch.sourceType != "gdrive" || ch.format.isBlank() || ch.format == "folder") return
         if (driveClient.isCached(ch.pathOrId, ch.format)) return
+        var shouldSignal = false
         synchronized(prefetchLock) {
             if (!prefetchSeen.add(ch.pathOrId)) {
                 if (highPriority) {
@@ -212,11 +213,12 @@ fun InkApp() {
                         prefetchQueue.addFirst(item)
                     }
                 }
-                return
+            } else {
+                if (highPriority) prefetchQueue.addFirst(ch) else prefetchQueue.addLast(ch)
+                shouldSignal = true
             }
-            if (highPriority) prefetchQueue.addFirst(ch) else prefetchQueue.addLast(ch)
         }
-        prefetchSignal.trySend(Unit)
+        if (shouldSignal) prefetchSignal.trySend(Unit)
     }
 
     var darkTheme by remember { mutableStateOf(true) }

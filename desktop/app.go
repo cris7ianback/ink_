@@ -203,6 +203,27 @@ func (a *App) ScanLocalLibrary() ([]models.LibraryItem, error) {
 			_ = a.store.UpsertLibraryItem(item)
 		}
 	}
+	// Also re-scan pinned Google Drive manga folder if connected
+	if a.gdrive.IsConnected() && settings.GDriveRootFolderID != "" && settings.GDriveRootFolderID != "root" {
+		if entries, err := a.gdrive.ListFolder(a.ctx, settings.GDriveRootFolderID); err == nil {
+			now := time.Now().Unix()
+			for _, e := range entries {
+				if !e.IsFolder && e.Format != "cbz" && e.Format != "zip" && e.Format != "pdf" {
+					continue
+				}
+				title := strings.TrimSuffix(e.Name, filepath.Ext(e.Name))
+				_ = a.store.UpsertLibraryItem(models.LibraryItem{
+					ID:         "gdrive_" + e.ID,
+					Title:      title,
+					SourceType: "gdrive",
+					SourceID:   "gdrive",
+					PathOrID:   e.ID,
+					Format:     e.Format,
+					AddedAt:    now,
+				})
+			}
+		}
+	}
 	items, err := a.store.ListLibraryItems()
 	if err != nil {
 		return nil, err

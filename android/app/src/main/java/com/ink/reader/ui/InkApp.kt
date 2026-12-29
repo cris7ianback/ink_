@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -354,6 +355,66 @@ fun InkApp() {
         checkForNewChapters(silent = true)
     }
 
+    val localPrefs = remember { context.getSharedPreferences("ink_local", android.content.Context.MODE_PRIVATE) }
+
+    fun saveLocalFolderUri(uriStr: String) {
+        val existing = localPrefs.getStringSet("folders", emptySet())?.toMutableSet() ?: mutableSetOf()
+        existing.add(uriStr)
+        localPrefs.edit().putStringSet("folders", existing).apply()
+    }
+
+    fun refreshLibrary() {
+        scope.launch(Dispatchers.IO) {
+            val beforeIds = db.libraryDao().getAll().map { it.id }.toSet()
+            var added = 0
+            // 1. Re-scan saved local folders
+            val savedFolders = localPrefs.getStringSet("folders", emptySet()).orEmpty()
+            for (u in savedFolders) {
+                val scanned = runCatching { localManager.scanFolderUri(android.net.Uri.parse(u)) }.getOrDefault(emptyList())
+                scanned.forEach { item ->
+                    if (item.id !in beforeIds) added++
+                    db.libraryDao().upsert(LibraryEntity.fromModel(item))
+                }
+            }
+            // 2. Re-scan pinned Google Drive folder if connected
+            val newDriveEntries = mutableListOf<DriveEntry>()
+            if (driveClient.isConnected() && driveClient.rootFolderId != "root") {
+                val entries = runCatching { driveClient.listFolder(driveClient.rootFolderId) }.getOrDefault(emptyList())
+                val now = System.currentTimeMillis()
+                entries.filter { it.isFolder || it.format == "cbz" || it.format == "zip" || it.format == "pdf" }
+                    .forEach { m ->
+                        val id = "gdrive_${m.id}"
+                        if (id !in beforeIds) {
+                            added++
+                            db.libraryDao().upsert(
+                                LibraryEntity.fromModel(
+                                    LibraryItem(
+                                        id = id,
+                                        title = m.name.substringBeforeLast('.'),
+                                        sourceType = "gdrive",
+                                        sourceId = "gdrive",
+                                        pathOrId = m.id,
+                                        format = m.format,
+                                        addedAt = now
+                                    )
+                                )
+                            )
+                            newDriveEntries.add(m)
+                        }
+                    }
+            }
+            // 3. Backfill missing covers for Drive items
+            val allAfter = db.libraryDao().getAll().map { it.toModel() }
+            val missingCovers = allAfter.filter { it.sourceType == "gdrive" && it.coverUrl.isBlank() }
+                .map { DriveEntry(it.pathOrId, it.title, "", it.format == "folder", it.format, false) }
+            val toFetch = (newDriveEntries + missingCovers).distinctBy { it.id }
+            if (toFetch.isNotEmpty()) {
+                fetchDriveCoversAndPrefetchAsync(toFetch)
+            }
+            notify(if (added > 0) "Biblioteca actualizada (+$added nuevo(s))" else "Biblioteca al día")
+        }
+    }
+
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             runCatching {
@@ -362,6 +423,7 @@ fun InkApp() {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
+            saveLocalFolderUri(uri.toString())
             scope.launch {
                 val scanned = localManager.scanFolderUri(uri)
                 scanned.forEach { db.libraryDao().upsert(LibraryEntity.fromModel(it)) }
@@ -553,6 +615,9 @@ fun InkApp() {
                     },
                     actions = {
                         if (activeTab == 0) {
+                            IconButton(onClick = { refreshLibrary() }) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Actualizar biblioteca")
+                            }
                             IconButton(onClick = { checkForNewChapters(silent = false) }) {
                                 Icon(Icons.Default.Notifications, contentDescription = "Buscar nuevos capítulos")
                             }

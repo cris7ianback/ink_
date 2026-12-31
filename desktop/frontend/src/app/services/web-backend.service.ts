@@ -563,7 +563,12 @@ export class WebBackendService {
     } else {
       params.set('order[followedCount]', 'desc');
     }
-    const resp = await fetch(`https://api.mangadex.org/manga?${params.toString()}`);
+    let resp: Response;
+    try {
+      resp = await fetch(`https://api.mangadex.org/manga?${params.toString()}`);
+    } catch {
+      throw new Error('Tu proveedor de internet bloquea api.mangadex.org (prueba cambiar DNS a 1.1.1.1 o usar Google Drive)');
+    }
     if (!resp.ok) throw new Error(`MangaDex HTTP ${resp.status}`);
     const payload = await resp.json();
     return (payload.data ?? []).map((d: any) => {

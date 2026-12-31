@@ -661,10 +661,7 @@ export class WebBackendService {
     if (clientId === DESKTOP_CLIENT_ID) {
       clientId = DEFAULT_WEB_CLIENT_ID;
     }
-    const cleanPath = window.location.pathname.endsWith('/')
-      ? window.location.pathname
-      : window.location.pathname + '/';
-    const redirectUri = window.location.origin + cleanPath;
+    const redirectUri = new URL('./', document.baseURI).href;
     const params = new URLSearchParams({
       client_id: clientId,
       redirect_uri: redirectUri,

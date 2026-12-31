@@ -264,11 +264,6 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
             </div>
             <div class="header-actions">
               @if (settings().gdriveConnected) {
-                @if (!wails.isDesktop) {
-                  <button class="btn btn-primary" (click)="pickFromGoogleDrive()">
-                    + Elegir de Google Drive
-                  </button>
-                }
                 @if (driveImageCount() > 0) {
                   <button class="btn btn-primary" (click)="readCurrentDriveFolder()">
                     ▶ Leer carpeta ({{ driveImageCount() }} págs)
@@ -335,8 +330,21 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
               }
             </div>
 
-            <div class="manga-grid">
-              @for (entry of driveEntries(); track entry.id) {
+            @if (loadingDrive()) {
+              <div class="empty-state">
+                <p>Cargando carpeta de Google Drive...</p>
+              </div>
+            } @else if (driveEntries().length === 0) {
+              <div class="empty-state">
+                <p>Esta carpeta está vacía o requiere reconectar Google Drive para ver subcarpetas.</p>
+                <div class="header-actions" style="justify-content: center; margin-top: 10px">
+                  <button class="btn" (click)="navigateBreadcrumb(0)">Ir a Mi Unidad</button>
+                  <button class="btn btn-primary" (click)="connectDrive()">Reconectar Google Drive</button>
+                </div>
+              </div>
+            } @else {
+              <div class="manga-grid">
+                @for (entry of driveEntries(); track entry.id) {
                 @let isSel = selectedDriveIds().has(entry.id);
                 <article
                   class="manga-card"
@@ -376,6 +384,7 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
                 </article>
               }
             </div>
+            }
 
             @if (driveSelectMode()) {
               <div class="floating-select-bar">
@@ -1628,6 +1637,7 @@ export class AppComponent implements OnInit {
   readonly driveBreadcrumbs = signal<{ id: string; name: string }[]>([{ id: 'root', name: 'Mi Unidad' }]);
   readonly driveEntries = signal<DriveEntry[]>([]);
   readonly connectingDrive = signal(false);
+  readonly loadingDrive = signal(false);
   readonly importingDrive = signal(false);
   readonly driveSelectMode = signal(false);
   readonly selectedDriveIds = signal<Set<string>>(new Set());
@@ -2242,11 +2252,14 @@ export class AppComponent implements OnInit {
   }
 
   async loadDriveFolder(folderId: string): Promise<void> {
+    this.loadingDrive.set(true);
     try {
       const entries = await this.wails.listDriveFolder(folderId);
       this.driveEntries.set(entries ?? []);
     } catch (e) {
       this.notify('Drive: ' + String(e));
+    } finally {
+      this.loadingDrive.set(false);
     }
   }
 

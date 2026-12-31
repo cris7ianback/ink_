@@ -366,47 +366,7 @@ export class WebBackendService {
       }
       const cachedList = this.driveChapterCache.get(item.pathOrId);
       if (cachedList) return cachedList;
-      const entries = await this.listDriveFolder(item.pathOrId);
-      const chs: Chapter[] = [];
-      let imgCount = 0;
-      for (const e of entries) {
-        if (e.format === 'image') {
-          imgCount++;
-          continue;
-        }
-        if (e.isFolder || e.format === 'cbz' || e.format === 'zip' || e.format === 'pdf') {
-          chs.push({
-            id: e.id,
-            mangaId: item.id,
-            title: e.name.replace(/\.(cbz|zip|pdf)$/i, ''),
-            number: chs.length + 1,
-            volume: '',
-            language: '',
-            sourceType: 'gdrive',
-            sourceId: 'gdrive',
-            pathOrId: e.id,
-            format: e.format,
-            pageCount: 0,
-            isOffline: e.isCached,
-          });
-        }
-      }
-      if (imgCount > 0 && chs.length === 0) {
-        chs.push({
-          id: item.pathOrId,
-          mangaId: item.id,
-          title: item.title,
-          number: 1,
-          volume: '',
-          language: '',
-          sourceType: 'gdrive',
-          sourceId: 'gdrive',
-          pathOrId: item.pathOrId,
-          format: 'folder',
-          pageCount: imgCount,
-          isOffline: false,
-        });
-      }
+      const chs = await this.collectDriveChapters(item.id, item.pathOrId, '', 0);
       this.driveChapterCache.set(item.pathOrId, chs);
       return chs;
     }
@@ -416,6 +376,96 @@ export class WebBackendService {
     }
 
     return [];
+  }
+
+  private async collectDriveChapters(
+    mangaId: string,
+    folderId: string,
+    prefix: string,
+    depth: number,
+  ): Promise<Chapter[]> {
+    const entries = await this.listDriveFolder(folderId);
+    const chapters: Chapter[] = [];
+    const subfolders: DriveEntry[] = [];
+    let imgCount = 0;
+
+    for (const e of entries) {
+      if (e.format === 'image') {
+        imgCount++;
+      } else if (e.format === 'cbz' || e.format === 'zip' || e.format === 'pdf') {
+        const clean = e.name.replace(/\.(cbz|zip|pdf)$/i, '');
+        const label = prefix ? `${prefix} / ${clean}` : clean;
+        chapters.push({
+          id: e.id,
+          mangaId,
+          title: label,
+          number: 0,
+          volume: '',
+          language: '',
+          sourceType: 'gdrive',
+          sourceId: 'gdrive',
+          pathOrId: e.id,
+          format: e.format,
+          pageCount: 0,
+          isOffline: e.isCached,
+        });
+      } else if (e.isFolder) {
+        subfolders.push(e);
+      }
+    }
+
+    if (subfolders.length > 0 && depth < 2) {
+      const sample = await this.listDriveFolder(subfolders[0].id).catch(() => []);
+      const hasNested = sample.some(
+        (s) => s.isFolder || s.format === 'cbz' || s.format === 'zip' || s.format === 'pdf',
+      );
+      if (!hasNested) {
+        for (const sf of subfolders) {
+          const label = prefix ? `${prefix} / ${sf.name}` : sf.name;
+          chapters.push({
+            id: sf.id,
+            mangaId,
+            title: label,
+            number: 0,
+            volume: '',
+            language: '',
+            sourceType: 'gdrive',
+            sourceId: 'gdrive',
+            pathOrId: sf.id,
+            format: 'folder',
+            pageCount: 0,
+            isOffline: false,
+          });
+        }
+      } else {
+        const nested = await Promise.all(
+          subfolders.map((sf) => {
+            const label = prefix ? `${prefix} / ${sf.name}` : sf.name;
+            return this.collectDriveChapters(mangaId, sf.id, label, depth + 1).catch(() => [] as Chapter[]);
+          }),
+        );
+        for (const list of nested) chapters.push(...list);
+      }
+    }
+
+    if (imgCount > 0) {
+      chapters.unshift({
+        id: folderId,
+        mangaId,
+        title: prefix || 'Capítulo 1',
+        number: 1,
+        volume: '',
+        language: '',
+        sourceType: 'gdrive',
+        sourceId: 'gdrive',
+        pathOrId: folderId,
+        format: 'folder',
+        pageCount: imgCount,
+        isOffline: false,
+      });
+    }
+
+    return chapters.map((ch, idx) => ({ ...ch, number: idx + 1 }));
   }
 
   async getPages(chapter: Chapter): Promise<Page[]> {
@@ -671,8 +721,7 @@ export class WebBackendService {
       client_id: clientId,
       redirect_uri: redirectUri,
       response_type: 'token',
-      // drive.file is a non-sensitive Google scope (no CASA audit / no unverified red warning)
-      scope: 'https://www.googleapis.com/auth/drive.file',
+      scope: 'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file',
       prompt: 'consent',
     });
     window.location.href = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;

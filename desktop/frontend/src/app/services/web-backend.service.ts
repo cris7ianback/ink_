@@ -1,0 +1,784 @@
+import { Injectable } from '@angular/core';
+import JSZip from 'jszip';
+import {
+  AppSettings,
+  CacheStats,
+  Chapter,
+  ChapterUpdate,
+  DriveEntry,
+  LibraryItem,
+  MangaSearchResult,
+  Page,
+  ReadingProgress,
+  SourceInfo,
+} from '../models/ink.models';
+
+const DB_NAME = 'ink_web_db';
+const DB_VERSION = 1;
+const STORE_BLOBS = 'blobs';
+const KEY_SETTINGS = 'ink_web_settings_v1';
+const KEY_LIBRARY = 'ink_web_library_v1';
+const KEY_PROGRESS = 'ink_web_progress_v1';
+const KEY_GDRIVE_TOKEN = 'ink_web_gdrive_token';
+
+const DEFAULT_WEB_CLIENT_ID = '276262269814-vegk01gt2kj7njrhci76rbgpi7gh8595.apps.googleusercontent.com';
+const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp']);
+
+function isImageName(name: string): boolean {
+  const ext = name.split('.').pop()?.toLowerCase() ?? '';
+  return IMAGE_EXTS.has(ext);
+}
+
+function naturalCompare(a: string, b: string): number {
+  return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+@Injectable({ providedIn: 'root' })
+export class WebBackendService {
+  private dbPromise: Promise<IDBDatabase> | null = null;
+  private driveChapterCache = new Map<string, Chapter[]>();
+
+  constructor() {
+    this.captureOAuthHashToken();
+  }
+
+  private captureOAuthHashToken(): void {
+    try {
+      const hash = window.location.hash;
+      if (!hash || !hash.includes('access_token=')) return;
+      const params = new URLSearchParams(hash.substring(1));
+      const token = params.get('access_token');
+      const expiresIn = Number(params.get('expires_in') ?? '3600');
+      if (token) {
+        localStorage.setItem(
+          KEY_GDRIVE_TOKEN,
+          JSON.stringify({ accessToken: token, expiresAt: Date.now() + (expiresIn - 60) * 1000 }),
+        );
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  private openIDB(): Promise<IDBDatabase> {
+    if (!this.dbPromise) {
+      this.dbPromise = new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(STORE_BLOBS)) {
+            db.createObjectStore(STORE_BLOBS);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+    return this.dbPromise;
+  }
+
+  private async putBlob(key: string, blob: Blob): Promise<void> {
+    const db = await this.openIDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_BLOBS, 'readwrite');
+      tx.objectStore(STORE_BLOBS).put(blob, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  private async getBlob(key: string): Promise<Blob | null> {
+    const db = await this.openIDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_BLOBS, 'readonly');
+      const req = tx.objectStore(STORE_BLOBS).get(key);
+      req.onsuccess = () => resolve((req.result as Blob) ?? null);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  private async listBlobKeys(): Promise<string[]> {
+    const db = await this.openIDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_BLOBS, 'readonly');
+      const req = tx.objectStore(STORE_BLOBS).getAllKeys();
+      req.onsuccess = () => resolve((req.result as string[]) ?? []);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  private async clearBlobs(): Promise<void> {
+    const db = await this.openIDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE_BLOBS, 'readwrite');
+      tx.objectStore(STORE_BLOBS).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  }
+
+  // ---------- Settings ----------
+
+  async getSettings(): Promise<AppSettings> {
+    const def: AppSettings = {
+      theme: 'dark',
+      defaultReadingMode: 'webtoon',
+      defaultZoomMode: 'fit-width',
+      localFolders: [],
+      gdriveClientId: DEFAULT_WEB_CLIENT_ID,
+      gdriveClientSecret: '',
+      gdriveConnected: this.isDriveConnected(),
+      mangadexLanguages: ['es', 'es-la', 'en'],
+      opdsFeeds: [],
+      customSources: [],
+    };
+    try {
+      const raw = localStorage.getItem(KEY_SETTINGS);
+      if (!raw) return def;
+      const parsed = JSON.parse(raw) as Partial<AppSettings>;
+      return {
+        ...def,
+        ...parsed,
+        gdriveConnected: this.isDriveConnected(),
+        localFolders: parsed.localFolders ?? [],
+        opdsFeeds: parsed.opdsFeeds ?? [],
+        customSources: parsed.customSources ?? [],
+      };
+    } catch {
+      return def;
+    }
+  }
+
+  async saveSettings(settings: AppSettings): Promise<AppSettings> {
+    localStorage.setItem(KEY_SETTINGS, JSON.stringify(settings));
+    return { ...settings, gdriveConnected: this.isDriveConnected() };
+  }
+
+  // ---------- Library ----------
+
+  async getLibrary(): Promise<LibraryItem[]> {
+    try {
+      const raw = localStorage.getItem(KEY_LIBRARY);
+      const list = raw ? (JSON.parse(raw) as LibraryItem[]) : [];
+      return list.sort((a, b) => (b.lastReadAt || b.addedAt) - (a.lastReadAt || a.addedAt));
+    } catch {
+      return [];
+    }
+  }
+
+  private saveLibrary(items: LibraryItem[]): void {
+    localStorage.setItem(KEY_LIBRARY, JSON.stringify(items));
+  }
+
+  async addToLibrary(item: LibraryItem): Promise<void> {
+    const list = await this.getLibrary();
+    const idx = list.findIndex((i) => i.id === item.id);
+    if (idx >= 0) {
+      list[idx] = { ...list[idx], ...item, coverUrl: item.coverUrl || list[idx].coverUrl };
+    } else {
+      list.unshift(item);
+    }
+    this.saveLibrary(list);
+  }
+
+  async removeFromLibrary(id: string): Promise<void> {
+    const list = (await this.getLibrary()).filter((i) => i.id !== id);
+    this.saveLibrary(list);
+  }
+
+  private pickFilesFromBrowser(accept: string, multiple: boolean): Promise<File[]> {
+    return new Promise((resolve) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = accept;
+      input.multiple = multiple;
+      input.onchange = () => resolve(Array.from(input.files ?? []));
+      input.click();
+    });
+  }
+
+  async pickAndAddLocalFolder(): Promise<LibraryItem[]> {
+    const files = await this.pickFilesFromBrowser('.cbz,.zip,.pdf,image/*', true);
+    if (files.length === 0) return this.getLibrary();
+
+    const archives = files.filter((f) => /\.(cbz|zip|pdf)$/i.test(f.name));
+    const images = files.filter((f) => isImageName(f.name));
+
+    for (const file of archives) {
+      await this.importArchiveFile(file);
+    }
+
+    if (images.length > 0) {
+      images.sort((a, b) => naturalCompare(a.name, b.name));
+      const id = `local_imgs_${Date.now()}`;
+      const keys: string[] = [];
+      for (let i = 0; i < images.length; i++) {
+        const k = `${id}_p_${i}`;
+        await this.putBlob(k, images[i]);
+        keys.push(k);
+      }
+      localStorage.setItem(`ink_web_imgset_${id}`, JSON.stringify(keys));
+      const coverUrl = URL.createObjectURL(images[0]);
+      await this.addToLibrary({
+        id,
+        title: `Imágenes (${images.length} págs)`,
+        sourceType: 'local',
+        sourceId: 'local',
+        pathOrId: id,
+        format: 'folder',
+        coverUrl,
+        description: '',
+        author: '',
+        addedAt: Math.floor(Date.now() / 1000),
+        lastReadAt: 0,
+      });
+    }
+    return this.getLibrary();
+  }
+
+  async pickLocalFile(): Promise<LibraryItem | null> {
+    const files = await this.pickFilesFromBrowser('.cbz,.zip,.pdf', false);
+    if (files.length === 0) return null;
+    return this.importArchiveFile(files[0]);
+  }
+
+  private async importArchiveFile(file: File): Promise<LibraryItem> {
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? 'cbz';
+    const format = ext === 'pdf' ? 'pdf' : ext === 'zip' ? 'zip' : 'cbz';
+    const id = `local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    await this.putBlob(id, file);
+
+    const title = file.name.replace(/\.(cbz|zip|pdf)$/i, '');
+    let coverUrl = '';
+    if (format === 'cbz' || format === 'zip') {
+      try {
+        const zip = await JSZip.loadAsync(file);
+        const imgs = Object.keys(zip.files)
+          .filter((k) => !zip.files[k].dir && !k.includes('__MACOSX') && isImageName(k))
+          .sort(naturalCompare);
+        if (imgs.length > 0) {
+          const blob = await zip.files[imgs[0]].async('blob');
+          coverUrl = await this.blobToDataUrl(blob);
+        }
+      } catch {
+        // ignore cover error
+      }
+    } else {
+      coverUrl = await this.fetchAniListCover(title);
+    }
+
+    const item: LibraryItem = {
+      id,
+      title,
+      sourceType: 'local',
+      sourceId: 'local',
+      pathOrId: id,
+      format,
+      coverUrl,
+      description: '',
+      author: '',
+      addedAt: Math.floor(Date.now() / 1000),
+      lastReadAt: 0,
+    };
+    await this.addToLibrary(item);
+    return item;
+  }
+
+  private blobToDataUrl(blob: Blob): Promise<string> {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async scanLocalLibrary(): Promise<LibraryItem[]> {
+    const settings = await this.getSettings();
+    if (this.isDriveConnected() && settings.gdriveRootFolderId && settings.gdriveRootFolderId !== 'root') {
+      try {
+        const entries = await this.listDriveFolder(settings.gdriveRootFolderId);
+        for (const e of entries) {
+          if (e.isFolder || e.format === 'cbz' || e.format === 'zip' || e.format === 'pdf') {
+            await this.addDriveItemToLibrary(e);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    const items = await this.getLibrary();
+    for (const it of items) {
+      if (it.sourceType === 'gdrive' && !it.coverUrl) {
+        const cover = await this.fetchAniListCover(it.title);
+        if (cover) {
+          it.coverUrl = cover;
+          await this.addToLibrary(it);
+        }
+      }
+    }
+    return this.getLibrary();
+  }
+
+  // ---------- Chapters & Pages ----------
+
+  async getChapters(item: LibraryItem): Promise<Chapter[]> {
+    if (item.sourceType === 'local') {
+      return [
+        {
+          id: item.pathOrId,
+          mangaId: item.id,
+          title: item.title,
+          number: 1,
+          volume: '',
+          language: '',
+          sourceType: 'local',
+          sourceId: 'local',
+          pathOrId: item.pathOrId,
+          format: item.format,
+          pageCount: 0,
+          isOffline: true,
+        },
+      ];
+    }
+
+    if (item.sourceType === 'gdrive') {
+      if (item.format !== 'folder') {
+        const cached = !!(await this.getBlob(`gdrive_${item.pathOrId}`));
+        return [
+          {
+            id: item.pathOrId,
+            mangaId: item.id,
+            title: item.title,
+            number: 1,
+            volume: '',
+            language: '',
+            sourceType: 'gdrive',
+            sourceId: 'gdrive',
+            pathOrId: item.pathOrId,
+            format: item.format,
+            pageCount: 0,
+            isOffline: cached,
+          },
+        ];
+      }
+      const cachedList = this.driveChapterCache.get(item.pathOrId);
+      if (cachedList) return cachedList;
+      const entries = await this.listDriveFolder(item.pathOrId);
+      const chs: Chapter[] = [];
+      let imgCount = 0;
+      for (const e of entries) {
+        if (e.format === 'image') {
+          imgCount++;
+          continue;
+        }
+        if (e.isFolder || e.format === 'cbz' || e.format === 'zip' || e.format === 'pdf') {
+          chs.push({
+            id: e.id,
+            mangaId: item.id,
+            title: e.name.replace(/\.(cbz|zip|pdf)$/i, ''),
+            number: chs.length + 1,
+            volume: '',
+            language: '',
+            sourceType: 'gdrive',
+            sourceId: 'gdrive',
+            pathOrId: e.id,
+            format: e.format,
+            pageCount: 0,
+            isOffline: e.isCached,
+          });
+        }
+      }
+      if (imgCount > 0 && chs.length === 0) {
+        chs.push({
+          id: item.pathOrId,
+          mangaId: item.id,
+          title: item.title,
+          number: 1,
+          volume: '',
+          language: '',
+          sourceType: 'gdrive',
+          sourceId: 'gdrive',
+          pathOrId: item.pathOrId,
+          format: 'folder',
+          pageCount: imgCount,
+          isOffline: false,
+        });
+      }
+      this.driveChapterCache.set(item.pathOrId, chs);
+      return chs;
+    }
+
+    if (item.sourceId === 'mangadex') {
+      return this.getMangaDexChapters(item.pathOrId);
+    }
+
+    return [];
+  }
+
+  async getPages(chapter: Chapter): Promise<Page[]> {
+    if (chapter.sourceType === 'local') {
+      if (chapter.format === 'folder') {
+        const raw = localStorage.getItem(`ink_web_imgset_${chapter.pathOrId}`);
+        const keys = raw ? (JSON.parse(raw) as string[]) : [];
+        const pages: Page[] = [];
+        for (let i = 0; i < keys.length; i++) {
+          const blob = await this.getBlob(keys[i]);
+          if (blob) {
+            pages.push({ index: i, url: URL.createObjectURL(blob), format: 'image', name: `Página ${i + 1}` });
+          }
+        }
+        return pages;
+      }
+      const blob = await this.getBlob(chapter.pathOrId);
+      if (!blob) throw new Error('Archivo no encontrado en el almacenamiento del navegador.');
+      return this.extractPagesFromBlob(blob, chapter.format);
+    }
+
+    if (chapter.sourceType === 'gdrive') {
+      if (chapter.format === 'folder') {
+        const entries = (await this.listDriveFolder(chapter.pathOrId)).filter((e) => e.format === 'image');
+        const pages: Page[] = [];
+        for (let i = 0; i < entries.length; i++) {
+          const blob = await this.downloadDriveBlob(entries[i].id);
+          pages.push({ index: i, url: URL.createObjectURL(blob), format: 'image', name: entries[i].name });
+        }
+        return pages;
+      }
+      const blob = await this.downloadDriveBlob(chapter.pathOrId);
+      return this.extractPagesFromBlob(blob, chapter.format);
+    }
+
+    if (chapter.sourceId === 'mangadex') {
+      const resp = await fetch(`https://api.mangadex.org/at-home/server/${encodeURIComponent(chapter.pathOrId)}`);
+      if (!resp.ok) throw new Error(`MangaDex HTTP ${resp.status}`);
+      const data = await resp.json();
+      const base = data.baseUrl as string;
+      const hash = data.chapter.hash as string;
+      const files = (data.chapter.data as string[]) ?? [];
+      return files.map((f, i) => ({
+        index: i,
+        url: `${base}/data/${hash}/${f}`,
+        format: 'image',
+        name: f,
+      }));
+    }
+
+    return [];
+  }
+
+  private async extractPagesFromBlob(blob: Blob, format: string): Promise<Page[]> {
+    if (format === 'pdf') {
+      return [{ index: 0, url: URL.createObjectURL(blob), format: 'pdf', name: 'Documento.pdf' }];
+    }
+    if (format === 'image') {
+      return [{ index: 0, url: URL.createObjectURL(blob), format: 'image', name: 'Página 1' }];
+    }
+    const zip = await JSZip.loadAsync(blob);
+    const names = Object.keys(zip.files)
+      .filter((k) => !zip.files[k].dir && !k.includes('__MACOSX') && isImageName(k))
+      .sort(naturalCompare);
+    const pages: Page[] = [];
+    for (let i = 0; i < names.length; i++) {
+      const imgBlob = await zip.files[names[i]].async('blob');
+      pages.push({
+        index: i,
+        url: URL.createObjectURL(imgBlob),
+        format: 'image',
+        name: names[i],
+      });
+    }
+    return pages;
+  }
+
+  // ---------- Progress ----------
+
+  private loadProgressStore(): Record<string, ReadingProgress> {
+    try {
+      const raw = localStorage.getItem(KEY_PROGRESS);
+      return raw ? (JSON.parse(raw) as Record<string, ReadingProgress>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  async saveProgress(progress: ReadingProgress): Promise<void> {
+    const store = this.loadProgressStore();
+    store[`${progress.mangaId}::${progress.chapterId}`] = progress;
+    localStorage.setItem(KEY_PROGRESS, JSON.stringify(store));
+    const lib = await this.getLibrary();
+    const item = lib.find((i) => i.id === progress.mangaId);
+    if (item) {
+      item.lastReadAt = progress.updatedAt;
+      this.saveLibrary(lib);
+    }
+  }
+
+  async getChapterProgress(mangaId: string, chapterId: string): Promise<ReadingProgress | null> {
+    const store = this.loadProgressStore();
+    return store[`${mangaId}::${chapterId}`] ?? null;
+  }
+
+  async getLatestProgressMap(): Promise<Record<string, ReadingProgress>> {
+    const store = this.loadProgressStore();
+    const latest: Record<string, ReadingProgress> = {};
+    for (const p of Object.values(store)) {
+      const cur = latest[p.mangaId];
+      if (!cur || p.updatedAt > cur.updatedAt) {
+        latest[p.mangaId] = p;
+      }
+    }
+    return latest;
+  }
+
+  // ---------- Sources (MangaDex + AniList Covers) ----------
+
+  async listSources(): Promise<SourceInfo[]> {
+    return [
+      {
+        id: 'mangadex',
+        name: 'MangaDex',
+        type: 'mangadex',
+        description: 'API oficial v5 (compatible con navegador)',
+        baseUrl: 'https://mangadex.org',
+      },
+    ];
+  }
+
+  async searchSource(sourceId: string, query: string, page = 1): Promise<MangaSearchResult[]> {
+    if (sourceId !== 'mangadex') return [];
+    const params = new URLSearchParams({
+      limit: '24',
+      offset: String((Math.max(1, page) - 1) * 24),
+    });
+    params.append('includes[]', 'cover_art');
+    params.append('includes[]', 'author');
+    params.append('contentRating[]', 'safe');
+    params.append('contentRating[]', 'suggestive');
+    if (query.trim()) {
+      params.set('title', query.trim());
+      params.set('order[relevance]', 'desc');
+    } else {
+      params.set('order[followedCount]', 'desc');
+    }
+    const resp = await fetch(`https://api.mangadex.org/manga?${params.toString()}`);
+    if (!resp.ok) throw new Error(`MangaDex HTTP ${resp.status}`);
+    const payload = await resp.json();
+    return (payload.data ?? []).map((d: any) => {
+      const titles = d.attributes?.title ?? {};
+      const title = titles.es || titles['es-la'] || titles.en || Object.values(titles)[0] || 'Sin título';
+      const descs = d.attributes?.description ?? {};
+      const description = descs.es || descs.en || '';
+      const coverRel = (d.relationships ?? []).find((r: any) => r.type === 'cover_art');
+      const authorRel = (d.relationships ?? []).find((r: any) => r.type === 'author');
+      const coverUrl = coverRel?.attributes?.fileName
+        ? `https://uploads.mangadex.org/covers/${d.id}/${coverRel.attributes.fileName}.256.jpg`
+        : '';
+      return {
+        id: d.id,
+        sourceId: 'mangadex',
+        sourceType: 'mangadex',
+        title,
+        description,
+        coverUrl,
+        author: authorRel?.attributes?.name ?? '',
+        status: d.attributes?.status ?? '',
+        tags: [],
+      } as MangaSearchResult;
+    });
+  }
+
+  private async getMangaDexChapters(mangaId: string): Promise<Chapter[]> {
+    const settings = await this.getSettings();
+    const params = new URLSearchParams({ limit: '100', 'order[chapter]': 'asc' });
+    for (const l of settings.mangadexLanguages ?? ['es', 'es-la', 'en']) {
+      params.append('translatedLanguage[]', l);
+    }
+    const resp = await fetch(`https://api.mangadex.org/manga/${encodeURIComponent(mangaId)}/feed?${params.toString()}`);
+    if (!resp.ok) throw new Error(`MangaDex HTTP ${resp.status}`);
+    const payload = await resp.json();
+    return (payload.data ?? [])
+      .filter((d: any) => !d.attributes?.externalUrl && (d.attributes?.pages ?? 0) > 0)
+      .map((d: any) => ({
+        id: d.id,
+        mangaId,
+        title: d.attributes?.chapter ? `Cap. ${d.attributes.chapter}${d.attributes.title ? ' — ' + d.attributes.title : ''}` : d.attributes?.title || 'Capítulo',
+        number: Number(d.attributes?.chapter ?? 0),
+        volume: d.attributes?.volume ?? '',
+        language: d.attributes?.translatedLanguage ?? '',
+        sourceType: 'mangadex',
+        sourceId: 'mangadex',
+        pathOrId: d.id,
+        format: 'remote',
+        pageCount: d.attributes?.pages ?? 0,
+        isOffline: false,
+      }));
+  }
+
+  async fetchAniListCover(title: string): Promise<string> {
+    const q = title.trim();
+    if (!q) return '';
+    try {
+      const resp = await fetch('https://graphql.anilist.co', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          query: 'query ($s: String) { Media(search: $s, type: MANGA) { coverImage { large } } }',
+          variables: { s: q },
+        }),
+      });
+      if (!resp.ok) return '';
+      const json = await resp.json();
+      return json?.data?.Media?.coverImage?.large ?? '';
+    } catch {
+      return '';
+    }
+  }
+
+  // ---------- Google Drive (Browser / iOS Safari) ----------
+
+  private getDriveToken(): string {
+    try {
+      const raw = localStorage.getItem(KEY_GDRIVE_TOKEN);
+      if (!raw) return '';
+      const parsed = JSON.parse(raw) as { accessToken: string; expiresAt: number };
+      if (!parsed.accessToken || Date.now() >= parsed.expiresAt) return '';
+      return parsed.accessToken;
+    } catch {
+      return '';
+    }
+  }
+
+  isDriveConnected(): boolean {
+    return !!this.getDriveToken();
+  }
+
+  async connectGoogleDrive(): Promise<void> {
+    const settings = await this.getSettings();
+    const clientId = settings.gdriveClientId?.trim() || DEFAULT_WEB_CLIENT_ID;
+    const redirectUri = window.location.origin + window.location.pathname;
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      response_type: 'token',
+      scope: 'https://www.googleapis.com/auth/drive.readonly',
+      prompt: 'consent',
+    });
+    window.location.href = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+  }
+
+  async disconnectGoogleDrive(): Promise<void> {
+    localStorage.removeItem(KEY_GDRIVE_TOKEN);
+  }
+
+  async listDriveFolder(folderId: string): Promise<DriveEntry[]> {
+    const token = this.getDriveToken();
+    if (!token) throw new Error('Conecta tu Google Drive primero');
+    const fid = folderId || 'root';
+    const params = new URLSearchParams({
+      q: `'${fid}' in parents and trashed = false`,
+      fields: 'files(id,name,mimeType,size,modifiedTime,thumbnailLink,shortcutDetails)',
+      pageSize: '500',
+      orderBy: 'folder,name',
+      supportsAllDrives: 'true',
+      includeItemsFromAllDrives: 'true',
+    });
+    const resp = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!resp.ok) throw new Error(`Google Drive HTTP ${resp.status}`);
+    const payload = await resp.json();
+    const cachedKeys = new Set(await this.listBlobKeys());
+    const out: DriveEntry[] = [];
+    for (const f of payload.files ?? []) {
+      let id = f.id as string;
+      let mime = f.mimeType as string;
+      if (mime === 'application/vnd.google-apps.shortcut' && f.shortcutDetails) {
+        id = f.shortcutDetails.targetId || id;
+        mime = f.shortcutDetails.targetMimeType || mime;
+      }
+      const isFolder = mime === 'application/vnd.google-apps.folder';
+      const name = f.name as string;
+      const ext = name.split('.').pop()?.toLowerCase() ?? '';
+      let format = 'other';
+      if (isFolder) format = 'folder';
+      else if (ext === 'cbz' || mime === 'application/x-cbz') format = 'cbz';
+      else if (ext === 'zip' || mime === 'application/zip' || mime === 'application/x-zip-compressed') format = 'zip';
+      else if (ext === 'pdf' || mime === 'application/pdf') format = 'pdf';
+      else if (isImageName(name) || mime.startsWith('image/')) format = 'image';
+
+      if (!isFolder && format === 'other') continue;
+      out.push({
+        id,
+        name,
+        mimeType: mime,
+        isFolder,
+        size: Number(f.size ?? 0),
+        modifiedTime: f.modifiedTime ?? '',
+        format,
+        isCached: cachedKeys.has(`gdrive_${id}`),
+        thumbnailUrl: f.thumbnailLink ?? '',
+      });
+    }
+    return out.sort((a, b) => (a.isFolder !== b.isFolder ? (a.isFolder ? -1 : 1) : naturalCompare(a.name, b.name)));
+  }
+
+  private async downloadDriveBlob(fileId: string): Promise<Blob> {
+    const cacheKey = `gdrive_${fileId}`;
+    const existing = await this.getBlob(cacheKey);
+    if (existing) return existing;
+    const token = this.getDriveToken();
+    if (!token) throw new Error('Sesión de Google Drive expirada');
+    const resp = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!resp.ok) throw new Error(`Drive download HTTP ${resp.status}`);
+    const blob = await resp.blob();
+    await this.putBlob(cacheKey, blob);
+    return blob;
+  }
+
+  async cacheDriveFile(fileId: string): Promise<string> {
+    await this.downloadDriveBlob(fileId);
+    return 'cached';
+  }
+
+  async addDriveItemToLibrary(entry: DriveEntry): Promise<LibraryItem[]> {
+    const title = entry.name.replace(/\.(cbz|zip|pdf)$/i, '');
+    const coverUrl = (await this.fetchAniListCover(title)) || entry.thumbnailUrl || '';
+    await this.addToLibrary({
+      id: `gdrive_${entry.id}`,
+      title,
+      sourceType: 'gdrive',
+      sourceId: 'gdrive',
+      pathOrId: entry.id,
+      format: entry.format,
+      coverUrl,
+      description: '',
+      author: '',
+      addedAt: Math.floor(Date.now() / 1000),
+      lastReadAt: 0,
+    });
+    return this.getLibrary();
+  }
+
+  // ---------- Cache & Misc ----------
+
+  async getCacheStats(): Promise<CacheStats> {
+    const keys = await this.listBlobKeys();
+    return { totalFiles: keys.length, totalBytes: 0, cacheDir: 'IndexedDB (Navegador)' };
+  }
+
+  async clearCache(): Promise<void> {
+    await this.clearBlobs();
+  }
+
+  async getChapterUpdates(): Promise<Record<string, ChapterUpdate>> {
+    return {};
+  }
+
+  async checkForNewChapters(): Promise<ChapterUpdate[]> {
+    return [];
+  }
+}

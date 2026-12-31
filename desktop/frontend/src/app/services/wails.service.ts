@@ -11,6 +11,7 @@ import {
   ReadingProgress,
   SourceInfo,
 } from '../models/ink.models';
+import { WebBackendService } from './web-backend.service';
 
 declare global {
   interface Window {
@@ -24,6 +25,12 @@ declare global {
 
 @Injectable({ providedIn: 'root' })
 export class WailsService {
+  constructor(private web: WebBackendService) {}
+
+  get isDesktop(): boolean {
+    return !!window.go?.main?.App;
+  }
+
   private call<T>(method: string, ...args: unknown[]): Promise<T> {
     const fn = window.go?.main?.App?.[method];
     if (!fn) {
@@ -33,130 +40,144 @@ export class WailsService {
   }
 
   getSettings(): Promise<AppSettings> {
-    return this.call<AppSettings>('GetSettings');
+    return this.isDesktop ? this.call<AppSettings>('GetSettings') : this.web.getSettings();
   }
 
   saveSettings(settings: AppSettings): Promise<AppSettings> {
-    return this.call<AppSettings>('SaveSettings', settings);
+    return this.isDesktop ? this.call<AppSettings>('SaveSettings', settings) : this.web.saveSettings(settings);
   }
 
   pickAndAddLocalFolder(): Promise<LibraryItem[]> {
-    return this.call<LibraryItem[]>('PickAndAddLocalFolder');
+    return this.isDesktop ? this.call<LibraryItem[]>('PickAndAddLocalFolder') : this.web.pickAndAddLocalFolder();
   }
 
   pickLocalFile(): Promise<LibraryItem | null> {
-    return this.call<LibraryItem | null>('PickLocalFile');
+    return this.isDesktop ? this.call<LibraryItem | null>('PickLocalFile') : this.web.pickLocalFile();
   }
 
   scanLocalLibrary(): Promise<LibraryItem[]> {
-    return this.call<LibraryItem[]>('ScanLocalLibrary');
+    return this.isDesktop ? this.call<LibraryItem[]>('ScanLocalLibrary') : this.web.scanLocalLibrary();
   }
 
   getLibrary(): Promise<LibraryItem[]> {
-    return this.call<LibraryItem[]>('GetLibrary');
+    return this.isDesktop ? this.call<LibraryItem[]>('GetLibrary') : this.web.getLibrary();
   }
 
   addToLibrary(item: LibraryItem): Promise<void> {
-    return this.call<void>('AddToLibrary', item);
+    return this.isDesktop ? this.call<void>('AddToLibrary', item) : this.web.addToLibrary(item);
   }
 
   removeFromLibrary(id: string): Promise<void> {
-    return this.call<void>('RemoveFromLibrary', id);
+    return this.isDesktop ? this.call<void>('RemoveFromLibrary', id) : this.web.removeFromLibrary(id);
   }
 
   getChapters(item: LibraryItem): Promise<Chapter[]> {
-    return this.call<Chapter[]>('GetChapters', item);
+    return this.isDesktop ? this.call<Chapter[]>('GetChapters', item) : this.web.getChapters(item);
   }
 
   getPages(chapter: Chapter): Promise<Page[]> {
-    return this.call<Page[]>('GetPages', chapter);
+    return this.isDesktop ? this.call<Page[]>('GetPages', chapter) : this.web.getPages(chapter);
   }
 
   saveProgress(progress: ReadingProgress): Promise<void> {
-    return this.call<void>('SaveProgress', progress);
+    return this.isDesktop ? this.call<void>('SaveProgress', progress) : this.web.saveProgress(progress);
   }
 
   getChapterProgress(mangaId: string, chapterId: string): Promise<ReadingProgress | null> {
-    return this.call<ReadingProgress | null>('GetChapterProgress', mangaId, chapterId);
+    return this.isDesktop
+      ? this.call<ReadingProgress | null>('GetChapterProgress', mangaId, chapterId)
+      : this.web.getChapterProgress(mangaId, chapterId);
   }
 
   getLatestProgressMap(): Promise<Record<string, ReadingProgress>> {
-    return this.call<Record<string, ReadingProgress>>('GetLatestProgressMap');
+    return this.isDesktop ? this.call<Record<string, ReadingProgress>>('GetLatestProgressMap') : this.web.getLatestProgressMap();
   }
 
   listSources(): Promise<SourceInfo[]> {
-    return this.call<SourceInfo[]>('ListSources');
+    return this.isDesktop ? this.call<SourceInfo[]>('ListSources') : this.web.listSources();
   }
 
   searchSource(sourceId: string, query: string, page = 1): Promise<MangaSearchResult[]> {
-    return this.call<MangaSearchResult[]>('SearchSource', sourceId, query, page);
+    return this.isDesktop
+      ? this.call<MangaSearchResult[]>('SearchSource', sourceId, query, page)
+      : this.web.searchSource(sourceId, query, page);
   }
 
   addOPDSFeed(name: string, url: string, username: string, password: string): Promise<SourceInfo[]> {
+    if (!this.isDesktop) return this.web.listSources();
     return this.call<SourceInfo[]>('AddOPDSFeed', name, url, username, password);
   }
 
   removeOPDSFeed(feedId: string): Promise<SourceInfo[]> {
+    if (!this.isDesktop) return this.web.listSources();
     return this.call<SourceInfo[]>('RemoveOPDSFeed', feedId);
   }
 
   addCustomSource(name: string, baseUrl: string): Promise<SourceInfo[]> {
+    if (!this.isDesktop) return this.web.listSources();
     return this.call<SourceInfo[]>('AddCustomSource', name, baseUrl);
   }
 
   removeCustomSource(sourceId: string): Promise<SourceInfo[]> {
+    if (!this.isDesktop) return this.web.listSources();
     return this.call<SourceInfo[]>('RemoveCustomSource', sourceId);
   }
 
   openExternalURL(url: string): Promise<void> {
+    if (!this.isDesktop) {
+      window.open(url, '_blank', 'noopener');
+      return Promise.resolve();
+    }
     return this.call<void>('OpenExternalURL', url);
   }
 
   importDriveCredentialsJSON(): Promise<AppSettings> {
-    return this.call<AppSettings>('ImportDriveCredentialsJSON');
+    return this.isDesktop ? this.call<AppSettings>('ImportDriveCredentialsJSON') : this.web.getSettings();
   }
 
   connectGoogleDrive(): Promise<void> {
-    return this.call<void>('ConnectGoogleDrive');
+    return this.isDesktop ? this.call<void>('ConnectGoogleDrive') : this.web.connectGoogleDrive();
   }
 
   disconnectGoogleDrive(): Promise<void> {
-    return this.call<void>('DisconnectGoogleDrive');
+    return this.isDesktop ? this.call<void>('DisconnectGoogleDrive') : this.web.disconnectGoogleDrive();
   }
 
   listDriveFolder(folderId: string): Promise<DriveEntry[]> {
-    return this.call<DriveEntry[]>('ListDriveFolder', folderId);
+    return this.isDesktop ? this.call<DriveEntry[]>('ListDriveFolder', folderId) : this.web.listDriveFolder(folderId);
   }
 
   addDriveItemToLibrary(entry: DriveEntry): Promise<LibraryItem[]> {
-    return this.call<LibraryItem[]>('AddDriveItemToLibrary', entry);
+    return this.isDesktop ? this.call<LibraryItem[]>('AddDriveItemToLibrary', entry) : this.web.addDriveItemToLibrary(entry);
   }
 
   importDriveFolderToLibrary(folderId: string): Promise<LibraryItem[]> {
+    if (!this.isDesktop) return this.web.getLibrary();
     return this.call<LibraryItem[]>('ImportDriveFolderToLibrary', folderId);
   }
 
   cacheDriveFile(fileId: string, format: string): Promise<string> {
-    return this.call<string>('CacheDriveFile', fileId, format);
+    return this.isDesktop ? this.call<string>('CacheDriveFile', fileId, format) : this.web.cacheDriveFile(fileId);
   }
 
   getCacheStats(): Promise<CacheStats> {
-    return this.call<CacheStats>('GetCacheStats');
+    return this.isDesktop ? this.call<CacheStats>('GetCacheStats') : this.web.getCacheStats();
   }
 
   clearCache(): Promise<void> {
-    return this.call<void>('ClearCache');
+    return this.isDesktop ? this.call<void>('ClearCache') : this.web.clearCache();
   }
 
   getChapterUpdates(): Promise<Record<string, ChapterUpdate>> {
-    return this.call<Record<string, ChapterUpdate>>('GetChapterUpdates');
+    return this.isDesktop ? this.call<Record<string, ChapterUpdate>>('GetChapterUpdates') : this.web.getChapterUpdates();
   }
 
   checkForNewChapters(): Promise<ChapterUpdate[]> {
-    return this.call<ChapterUpdate[]>('CheckForNewChapters');
+    return this.isDesktop ? this.call<ChapterUpdate[]>('CheckForNewChapters') : this.web.checkForNewChapters();
   }
 
   markMangaSeen(mangaId: string): Promise<void> {
+    if (!this.isDesktop) return Promise.resolve();
     return this.call<void>('MarkMangaSeen', mangaId);
   }
 }

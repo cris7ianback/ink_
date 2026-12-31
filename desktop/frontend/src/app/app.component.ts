@@ -1411,6 +1411,80 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
       font-weight: 500;
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
     }
+
+    /* Mobile / iOS PWA Responsive Layout */
+    @media (max-width: 768px) {
+      .app-layout {
+        grid-template-columns: 1fr;
+        grid-template-rows: 1fr auto;
+        height: 100dvh;
+      }
+
+      .sidebar {
+        order: 2;
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        border-right: none;
+        border-top: 1px solid var(--border);
+        padding: 8px 10px calc(8px + env(safe-area-inset-bottom));
+        gap: 6px;
+      }
+
+      .brand,
+      .sidebar-footer {
+        display: none;
+      }
+
+      .nav {
+        flex-direction: row;
+        justify-content: space-around;
+        width: 100%;
+      }
+
+      .nav button {
+        flex: 1;
+        text-align: center;
+        padding: 10px 6px;
+        font-size: 12px;
+      }
+
+      .content {
+        order: 1;
+        padding: calc(16px + env(safe-area-inset-top)) 14px 24px;
+      }
+
+      .page-header h1 {
+        font-size: 20px;
+      }
+
+      .search-input,
+      .source-select {
+        width: 100%;
+      }
+
+      .manga-grid {
+        grid-template-columns: repeat(auto-fill, minmax(126px, 1fr));
+        gap: 14px 12px;
+      }
+
+      .detail-drawer {
+        width: 100vw;
+        padding: calc(16px + env(safe-area-inset-top)) 16px calc(20px + env(safe-area-inset-bottom));
+      }
+
+      .detail-header {
+        grid-template-columns: 96px 1fr;
+        gap: 14px;
+      }
+
+      .toast {
+        left: 16px;
+        right: 16px;
+        bottom: calc(74px + env(safe-area-inset-bottom));
+        text-align: center;
+      }
+    }
   `],
 })
 export class AppComponent implements OnInit {
@@ -1948,6 +2022,9 @@ export class AppComponent implements OnInit {
   }
 
   driveEntryPreview(entry: DriveEntry): string {
+    if (!this.wails.isDesktop) {
+      return entry.thumbnailUrl || '';
+    }
     if (entry.format === 'image') {
       return `/media/gdrive?fileId=${encodeURIComponent(entry.id)}&format=image`;
     }

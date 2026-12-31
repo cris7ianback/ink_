@@ -66,6 +66,18 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
           <div class="toast">{{ toast() }}</div>
         }
 
+        @if (syncBanner().visible) {
+          <div class="sync-banner" [class.sync-done]="syncBanner().done">
+            <div class="sync-row">
+              <span>{{ syncBanner().label }}</span>
+              <span>{{ syncBanner().percent }}%</span>
+            </div>
+            <div class="sync-track">
+              <div class="sync-fill" [style.width.%]="syncBanner().percent"></div>
+            </div>
+          </div>
+        }
+
         <!-- LIBRARY TAB -->
         @if (tab() === 'library') {
           <header class="page-header">
@@ -94,18 +106,6 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
               <button class="btn btn-primary" (click)="rescanLocal()">↻ Escanear</button>
             </div>
           </header>
-
-          @if (syncBanner().visible) {
-            <div class="sync-banner" [class.sync-done]="syncBanner().done">
-              <div class="sync-row">
-                <span>{{ syncBanner().label }}</span>
-                <span>{{ syncBanner().percent }}%</span>
-              </div>
-              <div class="sync-track">
-                <div class="sync-fill" [style.width.%]="syncBanner().percent"></div>
-              </div>
-            </div>
-          }
 
           @if (continueReading().length > 0 && statusFilter() === 'all' && !libraryFilter().trim()) {
             <section class="continue-section">
@@ -1713,6 +1713,20 @@ export class AppComponent implements OnInit {
         void this.wails.getLibrary().then((lib) => this.library.set(lib ?? [])).catch(() => {});
       });
     });
+    window.addEventListener('ink:import-progress', (ev: Event) => {
+      const detail = (ev as CustomEvent<{ visible: boolean; done: boolean; label: string; percent: number }>).detail;
+      if (!detail) return;
+      this.zone.run(() => {
+        this.syncBanner.set(detail);
+        if (detail.done) {
+          setTimeout(() => {
+            if (this.syncBanner().done) {
+              this.syncBanner.set({ visible: false, done: false, label: '', percent: 0 });
+            }
+          }, 3200);
+        }
+      });
+    });
     rt?.EventsOn?.('library:updated', () => {
       this.zone.run(() => {
         void this.wails.getLibrary().then((lib) => this.library.set(lib ?? [])).catch(() => {});
@@ -2155,6 +2169,7 @@ export class AppComponent implements OnInit {
     const curr = bc[bc.length - 1];
     if (!curr) return;
     this.importingDrive.set(true);
+    this.syncBanner.set({ visible: true, done: false, label: `Importando "${curr.name}"...`, percent: 12 });
     try {
       this.settingsForm.gdriveRootFolderId = curr.id;
       this.settingsForm.gdriveRootFolderName = curr.name;
@@ -2162,8 +2177,13 @@ export class AppComponent implements OnInit {
       const items = await this.wails.importDriveFolderToLibrary(curr.id);
       this.library.set(items ?? []);
       this.tab.set('library');
+      if (this.wails.isDesktop) {
+        this.syncBanner.set({ visible: true, done: true, label: `✓ Carpeta "${curr.name}" importada`, percent: 100 });
+        setTimeout(() => this.syncBanner.set({ visible: false, done: false, label: '', percent: 0 }), 3200);
+      }
       this.notify(`Carpeta "${curr.name}" vinculada — todos tus mangas están en Biblioteca`);
     } catch (e) {
+      this.syncBanner.set({ visible: false, done: false, label: '', percent: 0 });
       this.notify(String(e));
     } finally {
       this.importingDrive.set(false);
@@ -2380,14 +2400,29 @@ export class AppComponent implements OnInit {
     const chosen = this.driveEntries().filter((e) => ids.has(e.id));
     if (chosen.length === 0) return;
     this.importingDrive.set(true);
+    this.syncBanner.set({ visible: true, done: false, label: `Importando (0/${chosen.length})...`, percent: 5 });
     try {
       let latest = this.library();
-      for (const entry of chosen) {
+      for (let i = 0; i < chosen.length; i++) {
+        const entry = chosen[i];
+        this.syncBanner.set({
+          visible: true,
+          done: false,
+          label: `Importando (${i + 1}/${chosen.length}): ${entry.name}`,
+          percent: Math.round(((i + 1) / chosen.length) * 100),
+        });
         latest = (await this.wails.addDriveItemToLibrary(entry)) ?? latest;
       }
       this.library.set(latest);
       this.driveSelectMode.set(false);
       this.selectedDriveIds.set(new Set());
+      this.syncBanner.set({
+        visible: true,
+        done: true,
+        label: `✓ ${chosen.length} elemento(s) importados`,
+        percent: 100,
+      });
+      setTimeout(() => this.syncBanner.set({ visible: false, done: false, label: '', percent: 0 }), 3200);
       this.notify(`${chosen.length} elemento(s) agregados — cargando portadas HD`);
     } catch (e) {
       this.notify(String(e));

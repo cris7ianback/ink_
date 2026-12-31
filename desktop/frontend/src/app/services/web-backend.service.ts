@@ -921,13 +921,24 @@ export class WebBackendService {
     if (!resp.ok) throw new Error(`Drive sync create HTTP ${resp.status}`);
   }
 
+  private emitImportProgress(label: string, percent: number, done = false): void {
+    window.dispatchEvent(
+      new CustomEvent('ink:import-progress', {
+        detail: { visible: true, done, label, percent: Math.min(100, Math.max(0, Math.round(percent))) },
+      }),
+    );
+  }
+
   async importDriveFolderToLibrary(folderId: string): Promise<LibraryItem[]> {
+    this.emitImportProgress('Leyendo carpeta de Google Drive...', 8, false);
     // Ensure the parent container folder itself is not kept as a single manga card
     await this.removeFromLibrary(`gdrive_${folderId}`);
     const entries = await this.listDriveFolder(folderId);
     const valid = entries.filter((e) => e.isFolder || e.format === 'cbz' || e.format === 'zip' || e.format === 'pdf');
+    const total = valid.length;
     const now = Math.floor(Date.now() / 1000);
-    for (const e of valid) {
+    for (let i = 0; i < total; i++) {
+      const e = valid[i];
       const title = e.name.replace(/\.(cbz|zip|pdf)$/i, '');
       await this.addToLibrary({
         id: `gdrive_${e.id}`,
@@ -942,15 +953,24 @@ export class WebBackendService {
         addedAt: now,
         lastReadAt: 0,
       });
+      const pct = 10 + ((i + 1) / Math.max(1, total)) * 25;
+      this.emitImportProgress(`Importando mangas (${i + 1}/${total})...`, pct, false);
     }
-    // Fetch HD covers from AniList in background without blocking the UI
+    if (total === 0) {
+      this.emitImportProgress('No se encontraron mangas en esta carpeta', 100, true);
+      return this.getLibrary();
+    }
+    // Fetch HD covers from AniList in background with live progress bar
     void (async () => {
-      for (const e of valid) {
+      for (let i = 0; i < total; i++) {
+        const e = valid[i];
         const title = e.name.replace(/\.(cbz|zip|pdf)$/i, '');
+        const pct = 35 + ((i + 1) / total) * 65;
+        this.emitImportProgress(`Portadas HD (${i + 1}/${total}): ${title}`, pct, false);
         const cover = await this.fetchAniListCover(title);
         if (cover) {
           const lib = await this.getLibrary();
-          const item = lib.find((i) => i.id === `gdrive_${e.id}`);
+          const item = lib.find((it) => it.id === `gdrive_${e.id}`);
           if (item && !item.coverUrl) {
             item.coverUrl = cover;
             this.saveLibrary(lib);
@@ -958,6 +978,7 @@ export class WebBackendService {
           }
         }
       }
+      this.emitImportProgress(`✓ ${total} manga(s) importados con portadas HD`, 100, true);
     })();
     return this.getLibrary();
   }

@@ -1304,11 +1304,16 @@ fun InkApp() {
                                             driveClient.rootFolderId = curr.first
                                             driveClient.rootFolderName = curr.second
                                             scope.launch {
+                                                syncActive = true
+                                                syncDone = false
+                                                syncProgress = 0.1f
+                                                syncLabel = "Importando \"${curr.second}\"..."
+                                                db.libraryDao().deleteById("gdrive_${curr.first}")
                                                 val toImport = driveEntries.filter {
                                                     it.isFolder || it.format == "cbz" || it.format == "zip" || it.format == "pdf"
                                                 }
                                                 val now = System.currentTimeMillis()
-                                                toImport.forEach { m ->
+                                                toImport.forEachIndexed { idx, m ->
                                                     db.libraryDao().upsert(
                                                         LibraryEntity.fromModel(
                                                             LibraryItem(
@@ -1322,10 +1327,17 @@ fun InkApp() {
                                                             )
                                                         )
                                                     )
+                                                    syncProgress = 0.15f + 0.85f * ((idx + 1).toFloat() / toImport.size.coerceAtLeast(1))
+                                                    syncLabel = "Importando (${idx + 1}/${toImport.size}): ${m.name.substringBeforeLast('.')}"
                                                 }
                                                 activeTab = 0
-                                                notify("Carpeta \"${curr.second}\" vinculada (${toImport.size} mangas)")
+                                                syncProgress = 1f
+                                                syncDone = true
+                                                syncLabel = "✓ ${toImport.size} manga(s) importados de \"${curr.second}\""
                                                 fetchDriveCoversAndPrefetchAsync(toImport)
+                                                delay(3000)
+                                                syncActive = false
+                                                syncDone = false
                                             }
                                         }) { Text("✓ Usar como Biblioteca") }
                                     }

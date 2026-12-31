@@ -73,12 +73,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.ink.reader.BuildConfig
 import com.ink.reader.R
+import com.ink.reader.data.CloudSyncClient
+import com.ink.reader.data.SyncSnapshot
 import com.ink.reader.data.db.ChapterTrackerEntity
 import com.ink.reader.data.db.InkDatabase
 import com.ink.reader.data.db.LibraryEntity
@@ -138,6 +141,7 @@ fun InkApp() {
     val db = remember { InkDatabase.get(context) }
     val localManager = remember { LocalLibraryManager(context) }
     val driveClient = remember { GoogleDriveClient(context, localManager) }
+    val cloudSync = remember { CloudSyncClient(context) }
     val customSrcPrefs = remember { context.getSharedPreferences("ink_custom_sources", android.content.Context.MODE_PRIVATE) }
     var customSources by remember {
         val raw = customSrcPrefs.getStringSet("list", emptySet()).orEmpty()
@@ -289,11 +293,15 @@ fun InkApp() {
     var selectedDriveIds by remember { mutableStateOf(setOf<String>()) }
     var driveSecretInput by remember { mutableStateOf(driveClient.clientSecret) }
 
-    // OPDS & Custom Web Source forms
+    // OPDS, Custom Web Source & Cloud Account forms
     var opdsName by remember { mutableStateOf("") }
     var opdsUrl by remember { mutableStateOf("") }
     var customSrcName by remember { mutableStateOf("") }
     var customSrcUrl by remember { mutableStateOf("") }
+    var accountEmail by remember { mutableStateOf("") }
+    var accountPassword by remember { mutableStateOf("") }
+    var signedInEmail by remember { mutableStateOf(if (cloudSync.isSignedIn()) cloudSync.email else "") }
+    var cloudSyncing by remember { mutableStateOf(false) }
 
     fun notify(msg: String) {
         scope.launch { snackbarHostState.showSnackbar(msg) }
@@ -486,9 +494,73 @@ fun InkApp() {
         }
     }
 
+    suspend fun applyMergedSnapshot(merged: SyncSnapshot) {
+        val existingIds = db.libraryDao().getAll().map { it.id }.toSet()
+        for (item in merged.library) {
+            if (item.sourceType == "local") continue
+            if (!existingIds.contains(item.id) || item.coverUrl.isNotBlank()) {
+                db.libraryDao().upsert(LibraryEntity.fromModel(item))
+            }
+        }
+        for ((mangaId, rp) in merged.progress) {
+            val lp = latestProgressByManga[mangaId]
+            if (lp == null || cloudSync.normalizeEpochSec(rp.updatedAt) > cloudSync.normalizeEpochSec(lp.updatedAt)) {
+                db.progressDao().upsert(ProgressEntity.fromModel(rp))
+            }
+        }
+        if (merged.gdriveRootFolderId.isNotBlank() && merged.gdriveRootFolderId != "root" && driveClient.rootFolderId == "root") {
+            driveClient.rootFolderId = merged.gdriveRootFolderId
+            driveClient.rootFolderName = merged.gdriveRootFolderName.ifBlank { "Mangas" }
+        }
+    }
+
+    fun syncCloudNow(silent: Boolean = false) {
+        val hasDrive = driveClient.isConnected()
+        val hasAccount = cloudSync.isSignedIn()
+        if (!hasDrive && !hasAccount) {
+            if (!silent) notify("Conecta Google Drive o inicia sesión en tu Cuenta Ink primero")
+            return
+        }
+        scope.launch {
+            cloudSyncing = true
+            runCatching {
+                val localLib = db.libraryDao().getAll().map { it.toModel() }.filter { it.sourceType != "local" }
+                var snap = SyncSnapshot(
+                    version = 1,
+                    updatedAt = System.currentTimeMillis() / 1000L,
+                    gdriveRootFolderId = driveClient.rootFolderId,
+                    gdriveRootFolderName = driveClient.rootFolderName,
+                    library = localLib,
+                    progress = latestProgressByManga
+                )
+                if (hasDrive) {
+                    val remoteRaw = runCatching { driveClient.readSyncJson() }.getOrDefault("")
+                    val remoteSnap = cloudSync.parseSnapshot(remoteRaw)
+                    snap = cloudSync.mergeSnapshots(snap, remoteSnap)
+                    runCatching { driveClient.writeSyncJson(cloudSync.toJsonString(snap)) }
+                    cloudSync.markSynced()
+                    applyMergedSnapshot(snap)
+                }
+                if (hasAccount) {
+                    val merged = cloudSync.syncWithSupabase(snap)
+                    if (merged != null) {
+                        applyMergedSnapshot(merged)
+                    }
+                }
+                if (!silent) notify("✓ Biblioteca y progreso sincronizados")
+            }.onFailure { err ->
+                if (!silent) notify("Sync: ${err.message}")
+            }
+            cloudSyncing = false
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (driveClient.isConnected() && driveClient.rootFolderId != "root") {
             refreshLibrary()
+        }
+        if (driveClient.isConnected() || cloudSync.isSignedIn()) {
+            syncCloudNow(silent = true)
         }
     }
 
@@ -1383,6 +1455,92 @@ fun InkApp() {
                                 ) {
                                     Text("Modo oscuro (Ink)")
                                     Switch(checked = darkTheme, onCheckedChange = { darkTheme = it })
+                                }
+                            }
+                            item {
+                                Text("Cuenta Ink & Sincronización", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Sincroniza biblioteca y progreso con iPhone, Android y Windows vía Google Drive (ink-sync.json) y/o Cuenta Ink.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Button(
+                                    onClick = { syncCloudNow(silent = false) },
+                                    enabled = !cloudSyncing,
+                                    modifier = Modifier.padding(top = 8.dp)
+                                ) {
+                                    Text(if (cloudSyncing) "Sincronizando..." else "↻ Sincronizar ahora")
+                                }
+                                if (signedInEmail.isNotBlank()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Sesión: $signedInEmail", style = MaterialTheme.typography.bodyMedium)
+                                        TextButton(onClick = {
+                                            cloudSync.signOut()
+                                            signedInEmail = ""
+                                            notify("Sesión de Cuenta Ink cerrada")
+                                        }) { Text("Salir") }
+                                    }
+                                } else {
+                                    OutlinedTextField(
+                                        value = accountEmail,
+                                        onValueChange = { accountEmail = it },
+                                        placeholder = { Text("Correo electrónico") },
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                                    )
+                                    OutlinedTextField(
+                                        value = accountPassword,
+                                        onValueChange = { accountPassword = it },
+                                        placeholder = { Text("Contraseña (mín. 6 caracteres)") },
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        singleLine = true,
+                                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(top = 8.dp)
+                                    ) {
+                                        Button(onClick = {
+                                            if (accountEmail.isBlank() || accountPassword.length < 6) {
+                                                notify("Ingresa correo y contraseña (mín. 6 caracteres)")
+                                                return@Button
+                                            }
+                                            scope.launch {
+                                                runCatching { cloudSync.signIn(accountEmail, accountPassword) }
+                                                    .onSuccess {
+                                                        signedInEmail = cloudSync.email
+                                                        accountPassword = ""
+                                                        notify("Sesión iniciada — sincronizando...")
+                                                        syncCloudNow(silent = false)
+                                                    }
+                                                    .onFailure { notify(it.message ?: "Error al iniciar sesión") }
+                                            }
+                                        }) { Text("Iniciar sesión") }
+                                        OutlinedButton(onClick = {
+                                            if (accountEmail.isBlank() || accountPassword.length < 6) {
+                                                notify("Ingresa correo y contraseña (mín. 6 caracteres)")
+                                                return@OutlinedButton
+                                            }
+                                            scope.launch {
+                                                runCatching { cloudSync.signUp(accountEmail, accountPassword) }
+                                                    .onSuccess { needsConfirm ->
+                                                        accountPassword = ""
+                                                        if (needsConfirm) {
+                                                            notify("Cuenta creada. Confirma tu correo para iniciar sesión.")
+                                                        } else {
+                                                            signedInEmail = cloudSync.email
+                                                            notify("Cuenta Ink creada — sincronizando...")
+                                                            syncCloudNow(silent = false)
+                                                        }
+                                                    }
+                                                    .onFailure { notify(it.message ?: "Error al crear cuenta") }
+                                            }
+                                        }) { Text("Crear cuenta") }
+                                    }
                                 }
                             }
                             item {

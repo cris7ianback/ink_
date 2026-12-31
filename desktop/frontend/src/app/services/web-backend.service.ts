@@ -808,7 +808,68 @@ export class WebBackendService {
     return 'cached';
   }
 
+  private async findDriveSyncFileId(token: string): Promise<string> {
+    const params = new URLSearchParams({
+      q: "name = 'ink-sync.json' and trashed = false",
+      fields: 'files(id)',
+      pageSize: '1',
+    });
+    const resp = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!resp.ok) return '';
+    const data = await resp.json();
+    return data.files?.[0]?.id ?? '';
+  }
+
+  async readDriveSyncJSON(): Promise<string> {
+    const token = this.getDriveToken();
+    if (!token) return '';
+    const fileId = await this.findDriveSyncFileId(token);
+    if (!fileId) return '';
+    const resp = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!resp.ok) return '';
+    return resp.text();
+  }
+
+  async writeDriveSyncJSON(payload: string): Promise<void> {
+    const token = this.getDriveToken();
+    if (!token) return;
+    const fileId = await this.findDriveSyncFileId(token);
+    if (fileId) {
+      const resp = await fetch(
+        `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(fileId)}?uploadType=media`,
+        {
+          method: 'PATCH',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: payload,
+        },
+      );
+      if (!resp.ok) throw new Error(`Drive sync update HTTP ${resp.status}`);
+      return;
+    }
+    const boundary = 'ink_sync_boundary_7f9a';
+    const body =
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n` +
+      `{"name":"ink-sync.json","mimeType":"application/json"}\r\n` +
+      `--${boundary}\r\nContent-Type: application/json\r\n\r\n` +
+      `${payload}\r\n--${boundary}--`;
+    const resp = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body,
+    });
+    if (!resp.ok) throw new Error(`Drive sync create HTTP ${resp.status}`);
+  }
+
   async importDriveFolderToLibrary(folderId: string): Promise<LibraryItem[]> {
+    // Ensure the parent container folder itself is not kept as a single manga card
+    await this.removeFromLibrary(`gdrive_${folderId}`);
     const entries = await this.listDriveFolder(folderId);
     const valid = entries.filter((e) => e.isFolder || e.format === 'cbz' || e.format === 'zip' || e.format === 'pdf');
     const now = Math.floor(Date.now() / 1000);
@@ -839,6 +900,7 @@ export class WebBackendService {
           if (item && !item.coverUrl) {
             item.coverUrl = cover;
             this.saveLibrary(lib);
+            window.dispatchEvent(new CustomEvent('ink:library-updated'));
           }
         }
       }
@@ -847,6 +909,20 @@ export class WebBackendService {
   }
 
   async addDriveItemToLibrary(entry: DriveEntry): Promise<LibraryItem[]> {
+    if (entry.isFolder) {
+      const children = await this.listDriveFolder(entry.id).catch(() => []);
+      const hasImages = children.some((c) => c.format === 'image');
+      const subfolders = children.filter((c) => c.isFolder);
+      if (!hasImages && subfolders.length > 0) {
+        const sample = await this.listDriveFolder(subfolders[0].id).catch(() => []);
+        const isContainer =
+          sample.some((s) => s.isFolder || s.format === 'cbz' || s.format === 'zip' || s.format === 'pdf') ||
+          subfolders.length >= 2;
+        if (isContainer) {
+          return this.importDriveFolderToLibrary(entry.id);
+        }
+      }
+    }
     const title = entry.name.replace(/\.(cbz|zip|pdf)$/i, '');
     const coverUrl = (await this.fetchAniListCover(title)) || entry.thumbnailUrl || '';
     await this.addToLibrary({

@@ -13,6 +13,7 @@ import {
   SourceInfo,
 } from './models/ink.models';
 import { WailsService } from './services/wails.service';
+import { CloudSyncService, SyncSnapshot } from './services/cloud-sync.service';
 import { ReaderComponent } from './components/reader/reader.component';
 
 type Tab = 'library' | 'explore' | 'drive' | 'settings';
@@ -405,6 +406,42 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
 
           <div class="settings-grid">
             <section class="settings-card">
+              <h3>Cuenta Ink & Sincronización</h3>
+              <p class="card-desc">
+                Sincroniza tu biblioteca, progreso de lectura y finalizados entre iPhone, Android y Windows.
+              </p>
+              <div class="mini-row" style="margin-bottom: 10px">
+                <span>
+                  Google Drive Sync (<code>ink-sync.json</code>)
+                  <small>· {{ settings().gdriveConnected ? 'Activo automáticamente' : 'Conecta Drive para activar' }}</small>
+                </span>
+                <button class="btn" [disabled]="cloudSync.syncing()" (click)="syncCloudNow()">
+                  {{ cloudSync.syncing() ? 'Sincronizando...' : '↻ Sincronizar ahora' }}
+                </button>
+              </div>
+              @if (cloudSync.session(); as sess) {
+                <div class="mini-row">
+                  <span>Cuenta Ink: <strong>{{ sess.email }}</strong></span>
+                  <button class="btn btn-danger" (click)="logoutInkAccount()">Cerrar sesión</button>
+                </div>
+              } @else {
+                <div class="opds-form">
+                  <input class="input" type="email" [(ngModel)]="accountEmail" placeholder="Correo electrónico" />
+                  <input class="input" type="password" [(ngModel)]="accountPassword" placeholder="Contraseña (mín. 6 caracteres)" />
+                  <div class="header-actions">
+                    <button class="btn btn-primary" [disabled]="accountBusy()" (click)="loginInkAccount()">Iniciar sesión</button>
+                    <button class="btn" [disabled]="accountBusy()" (click)="registerInkAccount()">Crear cuenta</button>
+                  </div>
+                </div>
+              }
+              @if (cloudSync.lastSyncAt() > 0) {
+                <p class="subtitle" style="margin-top: 8px">
+                  Última sincronización: {{ formatSyncTime(cloudSync.lastSyncAt()) }}
+                </p>
+              }
+            </section>
+
+            <section class="settings-card">
               <h3>Apariencia y Lectura</h3>
               <label class="field">
                 <span>Tema</span>
@@ -537,6 +574,11 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
                   @if (chapters().length > 0) {
                     <button class="btn btn-primary" (click)="startReading(manga)">
                       {{ progressMap()[manga.id] ? 'Continuar leyendo' : 'Empezar a leer' }}
+                    </button>
+                  }
+                  @if (manga.sourceType === 'gdrive' && manga.format === 'folder' && chapters().length > 0) {
+                    <button class="btn btn-primary" (click)="splitDriveFolderIntoMangas(manga)">
+                      📂 Separar en mangas individuales
                     </button>
                   }
                   @if (getReadStatus(manga).kind !== 'done') {
@@ -1552,6 +1594,9 @@ export class AppComponent implements OnInit {
   newOpdsPass = '';
   newCustomSourceName = '';
   newCustomSourceUrl = '';
+  accountEmail = '';
+  accountPassword = '';
+  readonly accountBusy = signal(false);
 
   readonly library = signal<LibraryItem[]>([]);
   readonly libraryFilter = signal('');
@@ -1641,16 +1686,23 @@ export class AppComponent implements OnInit {
     });
     this.progressMap.set(await this.wails.getLatestProgressMap().catch(() => ({})));
     this.notify(`"${manga.title}" marcado como finalizado`);
+    void this.syncCloudNow(true);
   }
 
   constructor(
     public wails: WailsService,
+    public cloudSync: CloudSyncService,
     private zone: NgZone,
   ) {}
 
   async ngOnInit(): Promise<void> {
     await this.bootstrap();
     const rt = (window as unknown as { runtime?: { EventsOn?: (ev: string, cb: (...args: unknown[]) => void) => void } }).runtime;
+    window.addEventListener('ink:library-updated', () => {
+      this.zone.run(() => {
+        void this.wails.getLibrary().then((lib) => this.library.set(lib ?? [])).catch(() => {});
+      });
+    });
     rt?.EventsOn?.('library:updated', () => {
       this.zone.run(() => {
         void this.wails.getLibrary().then((lib) => this.library.set(lib ?? [])).catch(() => {});
@@ -1700,6 +1752,9 @@ export class AppComponent implements OnInit {
         void this.wails.scanLocalLibrary().then((items) => {
           if (items) this.library.set(items);
         }).catch(() => {});
+      }
+      if (s.gdriveConnected || this.cloudSync.session()) {
+        void this.syncCloudNow(true);
       }
     } catch {
       // Running outside Wails runtime (e.g. ng serve preview)
@@ -1876,6 +1931,133 @@ export class AppComponent implements OnInit {
     this.activeReader.set(null);
     this.progressMap.set(await this.wails.getLatestProgressMap().catch(() => ({})));
     this.library.set(await this.wails.getLibrary().catch(() => this.library()));
+    void this.syncCloudNow(true);
+  }
+
+  // ---------- Cloud Sync (Google Drive ink-sync.json + Cuenta Ink Supabase) ----------
+
+  formatSyncTime(tsSec: number): string {
+    if (!tsSec) return '';
+    return new Date(tsSec * 1000).toLocaleString();
+  }
+
+  private async buildLocalSnapshot(): Promise<SyncSnapshot> {
+    const s = this.settings();
+    const lib = await this.wails.getLibrary().catch(() => this.library());
+    const prog = await this.wails.getLatestProgressMap().catch(() => this.progressMap());
+    return {
+      version: 1,
+      updatedAt: Math.floor(Date.now() / 1000),
+      gdriveRootFolderId: s.gdriveRootFolderId || 'root',
+      gdriveRootFolderName: s.gdriveRootFolderName || 'Mi Unidad',
+      theme: s.theme,
+      defaultReadingMode: s.defaultReadingMode,
+      defaultZoomMode: s.defaultZoomMode,
+      library: (lib ?? []).filter((i) => i.sourceType !== 'local'),
+      progress: prog ?? {},
+    };
+  }
+
+  private async applyMergedSnapshot(merged: SyncSnapshot): Promise<void> {
+    const existingIds = new Set(this.library().map((i) => i.id));
+    for (const item of merged.library ?? []) {
+      if (item.sourceType === 'local') continue;
+      if (!existingIds.has(item.id) || item.coverUrl) {
+        await this.wails.addToLibrary(item).catch(() => {});
+      }
+    }
+    const localProg = this.progressMap();
+    for (const [mangaId, rp] of Object.entries(merged.progress ?? {})) {
+      const lp = localProg[mangaId];
+      if (!lp || (rp.updatedAt || 0) > (lp.updatedAt || 0)) {
+        await this.wails.saveProgress(rp).catch(() => {});
+      }
+    }
+    if (
+      merged.gdriveRootFolderId &&
+      merged.gdriveRootFolderId !== 'root' &&
+      (!this.settingsForm.gdriveRootFolderId || this.settingsForm.gdriveRootFolderId === 'root')
+    ) {
+      this.settingsForm.gdriveRootFolderId = merged.gdriveRootFolderId;
+      this.settingsForm.gdriveRootFolderName = merged.gdriveRootFolderName || 'Mangas';
+      await this.persistSettings(false);
+    }
+    this.library.set(await this.wails.getLibrary().catch(() => this.library()));
+    this.progressMap.set(await this.wails.getLatestProgressMap().catch(() => this.progressMap()));
+  }
+
+  async syncCloudNow(silent = false): Promise<void> {
+    const hasDrive = this.settings().gdriveConnected;
+    const hasAccount = !!this.cloudSync.session();
+    if (!hasDrive && !hasAccount) {
+      if (!silent) this.notify('Conecta Google Drive o inicia sesión en tu Cuenta Ink primero');
+      return;
+    }
+    try {
+      let snap = await this.buildLocalSnapshot();
+      if (hasDrive) {
+        snap = await this.cloudSync.syncWithGoogleDrive(
+          snap,
+          () => this.wails.readDriveSyncJSON(),
+          (json) => this.wails.writeDriveSyncJSON(json),
+        );
+        await this.applyMergedSnapshot(snap);
+      }
+      if (hasAccount) {
+        const merged = await this.cloudSync.syncWithSupabase(snap);
+        if (merged) {
+          await this.applyMergedSnapshot(merged);
+        }
+      }
+      if (!silent) this.notify('✓ Biblioteca y progreso sincronizados en la nube');
+    } catch (e) {
+      if (!silent) this.notify('Sync: ' + String(e));
+    }
+  }
+
+  async loginInkAccount(): Promise<void> {
+    if (!this.accountEmail.trim() || this.accountPassword.length < 6) {
+      this.notify('Ingresa correo y contraseña (mínimo 6 caracteres)');
+      return;
+    }
+    this.accountBusy.set(true);
+    try {
+      await this.cloudSync.signIn(this.accountEmail, this.accountPassword);
+      this.accountPassword = '';
+      this.notify('Sesión iniciada — sincronizando...');
+      await this.syncCloudNow(false);
+    } catch (e) {
+      this.notify(String(e));
+    } finally {
+      this.accountBusy.set(false);
+    }
+  }
+
+  async registerInkAccount(): Promise<void> {
+    if (!this.accountEmail.trim() || this.accountPassword.length < 6) {
+      this.notify('Ingresa correo y contraseña (mínimo 6 caracteres)');
+      return;
+    }
+    this.accountBusy.set(true);
+    try {
+      const res = await this.cloudSync.signUp(this.accountEmail, this.accountPassword);
+      this.accountPassword = '';
+      if (res.needsConfirmation) {
+        this.notify('Cuenta creada. Revisa tu correo para confirmar e iniciar sesión.');
+      } else {
+        this.notify('Cuenta Ink creada — sincronizando...');
+        await this.syncCloudNow(false);
+      }
+    } catch (e) {
+      this.notify(String(e));
+    } finally {
+      this.accountBusy.set(false);
+    }
+  }
+
+  logoutInkAccount(): void {
+    this.cloudSync.signOut();
+    this.notify('Sesión de Cuenta Ink cerrada');
   }
 
   // ---------- Sources ----------
@@ -1937,6 +2119,24 @@ export class AppComponent implements OnInit {
       await this.connectDrive();
     } catch (e) {
       this.notify(String(e));
+    }
+  }
+
+  async splitDriveFolderIntoMangas(manga: LibraryItem): Promise<void> {
+    this.importingDrive.set(true);
+    try {
+      this.settingsForm.gdriveRootFolderId = manga.pathOrId;
+      this.settingsForm.gdriveRootFolderName = manga.title;
+      await this.persistSettings(false);
+      await this.wails.removeFromLibrary(manga.id);
+      const items = await this.wails.importDriveFolderToLibrary(manga.pathOrId);
+      this.library.set(items ?? []);
+      this.selectedManga.set(null);
+      this.notify(`"${manga.title}" separado en mangas individuales`);
+    } catch (e) {
+      this.notify(String(e));
+    } finally {
+      this.importingDrive.set(false);
     }
   }
 

@@ -165,6 +165,14 @@ export class WailsService {
     return this.isDesktop ? this.call<string>('CacheDriveFile', fileId, format) : this.web.cacheDriveFile(fileId);
   }
 
+  readDriveSyncJSON(): Promise<string> {
+    return this.isDesktop ? this.call<string>('ReadDriveSyncJSON') : this.web.readDriveSyncJSON();
+  }
+
+  writeDriveSyncJSON(payload: string): Promise<void> {
+    return this.isDesktop ? this.call<void>('WriteDriveSyncJSON', payload) : this.web.writeDriveSyncJSON(payload);
+  }
+
   getCacheStats(): Promise<CacheStats> {
     return this.isDesktop ? this.call<CacheStats>('GetCacheStats') : this.web.getCacheStats();
   }

@@ -28,8 +28,10 @@ import (
 const (
 	authEndpoint  = "https://accounts.google.com/o/oauth2/v2/auth"
 	tokenEndpoint = "https://oauth2.googleapis.com/token"
-	driveAPIBase  = "https://www.googleapis.com/drive/v3"
-	driveScope    = "https://www.googleapis.com/auth/drive.readonly"
+	driveAPIBase    = "https://www.googleapis.com/drive/v3"
+	driveUploadBase = "https://www.googleapis.com/upload/drive/v3"
+	driveScope      = "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
+	syncFileName    = "ink-sync.json"
 )
 
 // DefaultClientID and DefaultClientSecret can be injected at build time via -ldflags
@@ -587,4 +589,111 @@ func (c *Client) GetPages(ctx context.Context, fileID, format string) ([]models.
 		return nil, err
 	}
 	return local.GetLocalPages(cachedPath, format)
+}
+
+func (c *Client) findSyncFileID(ctx context.Context, token string) (string, error) {
+	q := url.Values{}
+	q.Set("q", fmt.Sprintf("name = '%s' and trashed = false", syncFileName))
+	q.Set("fields", "files(id)")
+	q.Set("pageSize", "1")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, driveAPIBase+"/files?"+q.Encode(), nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("Drive sync search HTTP %d", resp.StatusCode)
+	}
+	var out struct {
+		Files []struct {
+			ID string `json:"id"`
+		} `json:"files"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return "", err
+	}
+	if len(out.Files) == 0 {
+		return "", nil
+	}
+	return out.Files[0].ID, nil
+}
+
+// ReadSyncJSON fetches ink-sync.json from Google Drive if present.
+func (c *Client) ReadSyncJSON(ctx context.Context) (string, error) {
+	token, err := c.ensureAccessToken(ctx)
+	if err != nil {
+		return "", err
+	}
+	fileID, err := c.findSyncFileID(ctx, token)
+	if err != nil || fileID == "" {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/files/%s?alt=media", driveAPIBase, url.PathEscape(fileID)), nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("Drive sync read HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(resp.Body)
+	return string(data), err
+}
+
+// WriteSyncJSON creates or updates ink-sync.json in Google Drive.
+func (c *Client) WriteSyncJSON(ctx context.Context, payload string) error {
+	token, err := c.ensureAccessToken(ctx)
+	if err != nil {
+		return err
+	}
+	fileID, err := c.findSyncFileID(ctx, token)
+	if err != nil {
+		return err
+	}
+	if fileID != "" {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPatch, fmt.Sprintf("%s/files/%s?uploadType=media", driveUploadBase, url.PathEscape(fileID)), strings.NewReader(payload))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return fmt.Errorf("Drive sync update HTTP %d", resp.StatusCode)
+		}
+		return nil
+	}
+
+	boundary := "ink_sync_boundary_7f9a"
+	body := fmt.Sprintf("--%s\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{\"name\":\"%s\",\"mimeType\":\"application/json\"}\r\n--%s\r\nContent-Type: application/json\r\n\r\n%s\r\n--%s--",
+		boundary, syncFileName, boundary, payload, boundary)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, driveUploadBase+"/files?uploadType=multipart", strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "multipart/related; boundary="+boundary)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("Drive sync create HTTP %d", resp.StatusCode)
+	}
+	return nil
 }

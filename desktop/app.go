@@ -943,6 +943,7 @@ func (a *App) AddDriveItemToLibrary(entry models.DriveEntry) ([]models.LibraryIt
 }
 
 func (a *App) ImportDriveFolderToLibrary(folderID string) ([]models.LibraryItem, error) {
+	_ = a.store.DeleteLibraryItem("gdrive_" + folderID)
 	entries, err := a.gdrive.ListFolder(a.ctx, folderID)
 	if err != nil {
 		return nil, err
@@ -973,6 +974,14 @@ func (a *App) ImportDriveFolderToLibrary(folderID string) ([]models.LibraryItem,
 
 func (a *App) CacheDriveFile(fileID, format string) (string, error) {
 	return a.gdrive.DownloadToCache(a.ctx, fileID, format)
+}
+
+func (a *App) ReadDriveSyncJSON() (string, error) {
+	return a.gdrive.ReadSyncJSON(a.ctx)
+}
+
+func (a *App) WriteDriveSyncJSON(payload string) error {
+	return a.gdrive.WriteSyncJSON(a.ctx, payload)
 }
 
 // ---------- Cache ----------

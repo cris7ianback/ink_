@@ -20,8 +20,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
@@ -52,7 +54,8 @@ class GoogleDriveClient(
         const val DEFAULT_CLIENT_ID = "276262269814-vegk01gt2kj7njrhci76rbgpi7gh8595.apps.googleusercontent.com"
         private const val AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth"
         private const val TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token"
-        private const val DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
+        private const val DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
+        private const val SYNC_FILE_NAME = "ink-sync.json"
     }
 
     private val oauthScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -462,6 +465,61 @@ class GoogleDriveClient(
             "pdf" -> localManager.renderPdfPages(cached)
             "cbz", "zip" -> localManager.extractZipPages(cached)
             else -> listOf(PageItem(0, cached.toURI().toString(), cached.name))
+        }
+    }
+
+    private suspend fun findSyncFileId(token: String): String = withContext(Dispatchers.IO) {
+        val url = "https://www.googleapis.com/drive/v3/files".toHttpUrlOrNull()!!.newBuilder()
+            .addQueryParameter("q", "name = '$SYNC_FILE_NAME' and trashed = false")
+            .addQueryParameter("fields", "files(id)")
+            .addQueryParameter("pageSize", "1")
+            .build()
+        val req = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@withContext ""
+            val obj = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+            obj["files"]?.jsonArray?.firstOrNull()?.jsonObject?.get("id")?.jsonPrimitive?.content.orEmpty()
+        }
+    }
+
+    suspend fun readSyncJson(): String = withContext(Dispatchers.IO) {
+        val token = ensureAccessToken()
+        val fileId = findSyncFileId(token)
+        if (fileId.isBlank()) return@withContext ""
+        val req = Request.Builder()
+            .url("https://www.googleapis.com/drive/v3/files/$fileId?alt=media")
+            .header("Authorization", "Bearer $token")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) "" else resp.body?.string().orEmpty()
+        }
+    }
+
+    suspend fun writeSyncJson(payload: String) = withContext(Dispatchers.IO) {
+        val token = ensureAccessToken()
+        val fileId = findSyncFileId(token)
+        if (fileId.isNotBlank()) {
+            val req = Request.Builder()
+                .url("https://www.googleapis.com/upload/drive/v3/files/$fileId?uploadType=media")
+                .patch(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("Authorization", "Bearer $token")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Drive sync update HTTP ${resp.code}")
+            }
+            return@withContext
+        }
+        val boundary = "ink_sync_boundary_7f9a"
+        val multipart = "--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" +
+            "{\"name\":\"$SYNC_FILE_NAME\",\"mimeType\":\"application/json\"}\r\n" +
+            "--$boundary\r\nContent-Type: application/json\r\n\r\n$payload\r\n--$boundary--"
+        val req = Request.Builder()
+            .url("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart")
+            .post(multipart.toRequestBody("multipart/related; boundary=$boundary".toMediaType()))
+            .header("Authorization", "Bearer $token")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Drive sync create HTTP ${resp.code}")
         }
     }
 }

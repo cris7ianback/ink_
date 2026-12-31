@@ -263,6 +263,11 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
             </div>
             <div class="header-actions">
               @if (settings().gdriveConnected) {
+                @if (!wails.isDesktop) {
+                  <button class="btn btn-primary" (click)="pickFromGoogleDrive()">
+                    + Elegir de Google Drive
+                  </button>
+                }
                 @if (driveImageCount() > 0) {
                   <button class="btn btn-primary" (click)="readCurrentDriveFolder()">
                     ▶ Leer carpeta ({{ driveImageCount() }} págs)
@@ -1600,7 +1605,7 @@ export class AppComponent implements OnInit {
   }
 
   constructor(
-    private wails: WailsService,
+    public wails: WailsService,
     private zone: NgZone,
   ) {}
 
@@ -1899,6 +1904,21 @@ export class AppComponent implements OnInit {
     this.settingsForm.gdriveRootFolderName = curr.name;
     await this.persistSettings(false);
     this.notify(`Carpeta "${curr.name}" fijada como inicio de Drive`);
+  }
+
+  async pickFromGoogleDrive(): Promise<void> {
+    try {
+      const picked = await this.wails.openGoogleDrivePicker();
+      if (!picked.length) return;
+      let latest = this.library();
+      for (const entry of picked) {
+        latest = (await this.wails.addDriveItemToLibrary(entry)) ?? latest;
+      }
+      this.library.set(latest);
+      this.notify(`${picked.length} manga(s) añadidos desde Google Drive`);
+    } catch (e) {
+      this.notify(String(e));
+    }
   }
 
   async connectDrive(): Promise<void> {

@@ -666,10 +666,70 @@ export class WebBackendService {
       client_id: clientId,
       redirect_uri: redirectUri,
       response_type: 'token',
-      scope: 'https://www.googleapis.com/auth/drive.readonly',
+      // drive.file is a non-sensitive Google scope (no CASA audit / no unverified red warning)
+      scope: 'https://www.googleapis.com/auth/drive.file',
       prompt: 'consent',
     });
     window.location.href = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+  }
+
+  async openGoogleDrivePicker(): Promise<DriveEntry[]> {
+    const token = this.getDriveToken();
+    if (!token) {
+      await this.connectGoogleDrive();
+      return [];
+    }
+    const gapi = (window as unknown as { gapi?: any }).gapi;
+    if (!gapi) {
+      throw new Error('Google Picker aún está cargando, intenta en 2 segundos');
+    }
+    await new Promise<void>((resolve, reject) => {
+      gapi.load('picker', { callback: resolve, onerror: reject });
+    });
+    const googleObj = (window as unknown as { google?: any }).google;
+    if (!googleObj?.picker) {
+      throw new Error('No se pudo inicializar Google Picker');
+    }
+    return new Promise<DriveEntry[]>((resolve) => {
+      const docsView = new googleObj.picker.DocsView(googleObj.picker.ViewId.DOCS)
+        .setIncludeFolders(true)
+        .setSelectFolderEnabled(true);
+
+      const picker = new googleObj.picker.PickerBuilder()
+        .enableFeature(googleObj.picker.Feature.MULTISELECT_ENABLED)
+        .setOAuthToken(token)
+        .setAppId('276262269814')
+        .addView(docsView)
+        .setCallback((data: any) => {
+          if (data.action === googleObj.picker.Action.PICKED) {
+            const docs = (data.docs ?? []) as any[];
+            const picked: DriveEntry[] = docs.map((d) => {
+              const name = String(d.name ?? 'Sin nombre');
+              const mime = String(d.mimeType ?? '');
+              const isFolder = mime === 'application/vnd.google-apps.folder';
+              const ext = name.split('.').pop()?.toLowerCase() ?? '';
+              let format = isFolder ? 'folder' : ext === 'pdf' ? 'pdf' : ext === 'zip' ? 'zip' : 'cbz';
+              if (!isFolder && mime.startsWith('image/')) format = 'image';
+              return {
+                id: String(d.id),
+                name,
+                mimeType: mime,
+                isFolder,
+                size: Number(d.sizeBytes ?? 0),
+                modifiedTime: '',
+                format,
+                isCached: false,
+                thumbnailUrl: String(d.iconUrl ?? ''),
+              };
+            });
+            resolve(picked);
+          } else if (data.action === googleObj.picker.Action.CANCEL) {
+            resolve([]);
+          }
+        })
+        .build();
+      picker.setVisible(true);
+    });
   }
 
   async disconnectGoogleDrive(): Promise<void> {

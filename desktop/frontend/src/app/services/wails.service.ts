@@ -139,6 +139,10 @@ export class WailsService {
     return this.isDesktop ? this.call<void>('ConnectGoogleDrive') : this.web.connectGoogleDrive();
   }
 
+  openGoogleDrivePicker(): Promise<DriveEntry[]> {
+    return this.isDesktop ? Promise.resolve([]) : this.web.openGoogleDrivePicker();
+  }
+
   disconnectGoogleDrive(): Promise<void> {
     return this.isDesktop ? this.call<void>('DisconnectGoogleDrive') : this.web.disconnectGoogleDrive();
   }

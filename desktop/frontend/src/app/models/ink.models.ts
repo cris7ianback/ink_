@@ -48,6 +48,8 @@ export interface ReadingProgress {
   readingMode: ReadingMode;
   zoomMode: ZoomMode;
   updatedAt: number;
+  chapterIndex?: number;
+  totalChapters?: number;
 }
 
 export interface OPDSFeed {

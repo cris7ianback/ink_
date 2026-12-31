@@ -611,6 +611,9 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
                     <div class="list-row clickable" (click)="openChapter(manga, ch)">
                       <div class="row-main">
                         <span class="row-title">{{ ch.title }}</span>
+                        @if (getChapterBadge(ch); as cb) {
+                          <span class="pill" [class.offline-pill]="cb.done">{{ cb.label }}</span>
+                        }
                         @if (ch.language) {
                           <span class="pill">{{ ch.language }}</span>
                         }
@@ -1648,6 +1651,7 @@ export class AppComponent implements OnInit {
 
   readonly selectedManga = signal<LibraryItem | null>(null);
   readonly chapters = signal<Chapter[]>([]);
+  readonly chapterProgressMap = signal<Record<string, ReadingProgress>>({});
   readonly loadingChapters = signal(false);
   readonly activeReader = signal<{ manga: LibraryItem; chapter: Chapter } | null>(null);
 
@@ -1674,10 +1678,42 @@ export class AppComponent implements OnInit {
     }
     const rawPct = Math.round(((prog.pageIndex + 1) / prog.totalPages) * 100);
     const pct = Math.min(100, Math.max(1, rawPct));
-    if (prog.pageIndex + 1 >= prog.totalPages || pct >= 100) {
+    const chapterDone = prog.pageIndex + 1 >= prog.totalPages || pct >= 100;
+    if (chapterDone) {
+      const hasMoreChapters =
+        !!prog.totalChapters &&
+        prog.totalChapters > 1 &&
+        prog.chapterIndex !== undefined &&
+        prog.chapterIndex + 1 < prog.totalChapters;
+      if (hasMoreChapters) {
+        const doneCount = (prog.chapterIndex ?? 0) + 1;
+        const overallPct = Math.min(99, Math.max(1, Math.round((doneCount / prog.totalChapters!) * 100)));
+        return { label: `${doneCount}/${prog.totalChapters} · Leído`, kind: 'reading', pct: overallPct };
+      }
       return { label: '✓ Finalizado', kind: 'done', pct: 100 };
     }
     return { label: `${pct}%`, kind: 'reading', pct };
+  }
+
+  getChapterBadge(ch: Chapter): { label: string; done: boolean } | null {
+    const prog = this.chapterProgressMap()[ch.id];
+    if (!prog || prog.totalPages <= 0) return null;
+    if (prog.pageIndex + 1 >= prog.totalPages) {
+      return { label: '✓ Leído', done: true };
+    }
+    const pct = Math.min(99, Math.max(1, Math.round(((prog.pageIndex + 1) / prog.totalPages) * 100)));
+    return { label: `${pct}%`, done: false };
+  }
+
+  private async refreshChapterProgress(mangaId: string, list: Chapter[]): Promise<void> {
+    const map: Record<string, ReadingProgress> = {};
+    await Promise.all(
+      list.map(async (ch) => {
+        const p = await this.wails.getChapterProgress(mangaId, ch.id).catch(() => null);
+        if (p) map[ch.id] = p;
+      }),
+    );
+    this.chapterProgressMap.set(map);
   }
 
   async markAsFinished(manga: LibraryItem): Promise<void> {
@@ -1693,6 +1729,8 @@ export class AppComponent implements OnInit {
       readingMode: this.settings().defaultReadingMode,
       zoomMode: this.settings().defaultZoomMode,
       updatedAt: Math.floor(Date.now() / 1000),
+      chapterIndex: Math.max(0, chs.length - 1),
+      totalChapters: Math.max(1, chs.length),
     });
     this.progressMap.set(await this.wails.getLatestProgressMap().catch(() => ({})));
     this.notify(`"${manga.title}" marcado como finalizado`);
@@ -1773,9 +1811,24 @@ export class AppComponent implements OnInit {
         this.selectedSourceId.set(srcs[0].id);
       }
       if (s.gdriveConnected && s.gdriveRootFolderId && s.gdriveRootFolderId !== 'root') {
-        void this.wails.scanLocalLibrary().then((items) => {
-          if (items) this.library.set(items);
-        }).catch(() => {});
+        this.syncBanner.set({
+          visible: true,
+          done: false,
+          label: `Sincronizando carpeta "${s.gdriveRootFolderName || 'Google Drive'}"...`,
+          percent: 15,
+        });
+        void this.wails
+          .scanLocalLibrary()
+          .then((items) => {
+            if (items) this.library.set(items);
+            if (this.wails.isDesktop) {
+              this.syncBanner.set({ visible: true, done: true, label: '✓ Carpetas sincronizadas', percent: 100 });
+              setTimeout(() => this.syncBanner.set({ visible: false, done: false, label: '', percent: 0 }), 3000);
+            }
+          })
+          .catch(() => {
+            this.syncBanner.set({ visible: false, done: false, label: '', percent: 0 });
+          });
       }
       if (s.gdriveConnected || this.cloudSync.session()) {
         void this.syncCloudNow(true);
@@ -1915,6 +1968,7 @@ export class AppComponent implements OnInit {
     try {
       const list = await this.wails.getChapters(item);
       this.chapters.set(list ?? []);
+      void this.refreshChapterProgress(item.id, list ?? []);
     } catch (e) {
       this.notify('Error al cargar capítulos: ' + String(e));
     } finally {
@@ -1952,9 +2006,13 @@ export class AppComponent implements OnInit {
   }
 
   async onReaderClosed(): Promise<void> {
+    const curManga = this.selectedManga();
     this.activeReader.set(null);
     this.progressMap.set(await this.wails.getLatestProgressMap().catch(() => ({})));
     this.library.set(await this.wails.getLibrary().catch(() => this.library()));
+    if (curManga && this.chapters().length > 0) {
+      void this.refreshChapterProgress(curManga.id, this.chapters());
+    }
     void this.syncCloudNow(true);
   }
 

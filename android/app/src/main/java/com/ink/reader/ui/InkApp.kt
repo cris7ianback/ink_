@@ -1736,6 +1736,11 @@ fun InkApp() {
                     }
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(chapters, key = { it.id }) { ch ->
+                            val chProg = progressEntities.firstOrNull { it.mangaId == mangaDetail.id && it.chapterId == ch.id }
+                            val chDone = chProg != null && chProg.totalPages > 0 && chProg.pageIndex + 1 >= chProg.totalPages
+                            val chPct = if (chProg != null && chProg.totalPages > 0 && !chDone) {
+                                (((chProg.pageIndex + 1).toFloat() / chProg.totalPages) * 100f).roundToInt().coerceIn(1, 99)
+                            } else 0
                             Card(
                                 modifier = Modifier.fillMaxWidth().clickable {
                                     selectedManga = null
@@ -1744,9 +1749,15 @@ fun InkApp() {
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(ch.title, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (chDone) {
+                                        Text("✓ Leído", fontSize = 11.sp, color = Color(0xFF22C55E), fontWeight = FontWeight.Bold)
+                                    } else if (chPct > 0) {
+                                        Text("$chPct%", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                     if (ch.isOffline) {
                                         Text("OFFLINE", fontSize = 10.sp, color = Color(0xFF22C55E), fontWeight = FontWeight.Bold)
                                     }

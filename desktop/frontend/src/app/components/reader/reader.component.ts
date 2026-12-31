@@ -208,6 +208,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdf.worker.min.mjs';
 
     .hud-top {
       top: 0;
+      padding-top: calc(10px + env(safe-area-inset-top));
       border-bottom: 1px solid var(--border);
     }
 
@@ -219,6 +220,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdf.worker.min.mjs';
 
     .hud-bottom {
       bottom: 0;
+      padding-bottom: calc(10px + env(safe-area-inset-bottom));
       border-top: 1px solid var(--border);
     }
 
@@ -748,6 +750,7 @@ export class ReaderComponent implements OnChanges, OnDestroy {
       scrollPercent = el.scrollTop / (el.scrollHeight - el.clientHeight);
     }
 
+    const chIdx = this.chapterIndex();
     void this.wails
       .saveProgress({
         mangaId: this.manga.id,
@@ -759,6 +762,8 @@ export class ReaderComponent implements OnChanges, OnDestroy {
         readingMode: this.readingMode(),
         zoomMode: this.zoomMode(),
         updatedAt: Math.floor(Date.now() / 1000),
+        chapterIndex: chIdx >= 0 ? chIdx : undefined,
+        totalChapters: this.chapters.length > 0 ? this.chapters.length : undefined,
       })
       .then(() => {
         this.savedLabel.set('Guardado');

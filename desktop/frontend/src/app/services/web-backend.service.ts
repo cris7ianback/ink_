@@ -80,23 +80,57 @@ export class WebBackendService {
   }
 
   private async putBlob(key: string, blob: Blob): Promise<void> {
+    // Store ArrayBuffer instead of raw Blob to avoid iOS Safari's
+    // "NotReadableError: The I/O read operation failed" on cached Blobs.
+    const buffer = await blob.arrayBuffer();
+    const record = { buffer, type: blob.type || 'application/octet-stream' };
     const db = await this.openIDB();
     return new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_BLOBS, 'readwrite');
-      tx.objectStore(STORE_BLOBS).put(blob, key);
+      tx.objectStore(STORE_BLOBS).put(record, key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
   }
 
+  private async deleteBlob(key: string): Promise<void> {
+    try {
+      const db = await this.openIDB();
+      await new Promise<void>((resolve) => {
+        const tx = db.transaction(STORE_BLOBS, 'readwrite');
+        tx.objectStore(STORE_BLOBS).delete(key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      });
+    } catch {
+      // ignore
+    }
+  }
+
   private async getBlob(key: string): Promise<Blob | null> {
     const db = await this.openIDB();
-    return new Promise((resolve, reject) => {
+    const raw = await new Promise<unknown>((resolve, reject) => {
       const tx = db.transaction(STORE_BLOBS, 'readonly');
       const req = tx.objectStore(STORE_BLOBS).get(key);
-      req.onsuccess = () => resolve((req.result as Blob) ?? null);
+      req.onsuccess = () => resolve(req.result ?? null);
       req.onerror = () => reject(req.error);
     });
+    if (!raw) return null;
+    if (raw instanceof Blob) {
+      // Legacy Blob entry: verify iOS Safari can still read it; otherwise purge it
+      try {
+        await raw.slice(0, 1).arrayBuffer();
+        return raw;
+      } catch {
+        await this.deleteBlob(key);
+        return null;
+      }
+    }
+    const rec = raw as { buffer?: ArrayBuffer; type?: string };
+    if (rec?.buffer instanceof ArrayBuffer) {
+      return new Blob([rec.buffer], { type: rec.type || 'application/octet-stream' });
+    }
+    return null;
   }
 
   private async listBlobKeys(): Promise<string[]> {
@@ -299,26 +333,35 @@ export class WebBackendService {
     const settings = await this.getSettings();
     if (this.isDriveConnected() && settings.gdriveRootFolderId && settings.gdriveRootFolderId !== 'root') {
       try {
+        this.emitImportProgress(`Sincronizando carpeta "${settings.gdriveRootFolderName || 'Drive'}"...`, 12, false);
         const entries = await this.listDriveFolder(settings.gdriveRootFolderId);
-        for (const e of entries) {
-          if (e.isFolder || e.format === 'cbz' || e.format === 'zip' || e.format === 'pdf') {
-            await this.addDriveItemToLibrary(e);
-          }
+        const valid = entries.filter((e) => e.isFolder || e.format === 'cbz' || e.format === 'zip' || e.format === 'pdf');
+        const existingIds = new Set((await this.getLibrary()).map((i) => i.id));
+        const newEntries = valid.filter((e) => !existingIds.has(`gdrive_${e.id}`));
+        for (let i = 0; i < newEntries.length; i++) {
+          const e = newEntries[i];
+          const pct = 15 + ((i + 1) / Math.max(1, newEntries.length)) * 45;
+          this.emitImportProgress(`Sincronizando nuevos (${i + 1}/${newEntries.length}): ${e.name}`, pct, false);
+          await this.addDriveItemToLibrary(e);
         }
       } catch {
         // ignore
       }
     }
     const items = await this.getLibrary();
-    for (const it of items) {
-      if (it.sourceType === 'gdrive' && !it.coverUrl) {
-        const cover = await this.fetchAniListCover(it.title);
-        if (cover) {
-          it.coverUrl = cover;
-          await this.addToLibrary(it);
-        }
+    const missing = items.filter((it) => it.sourceType === 'gdrive' && !it.coverUrl);
+    for (let i = 0; i < missing.length; i++) {
+      const it = missing[i];
+      const pct = 60 + ((i + 1) / Math.max(1, missing.length)) * 38;
+      this.emitImportProgress(`Portadas HD (${i + 1}/${missing.length}): ${it.title}`, pct, false);
+      const cover = await this.fetchAniListCover(it.title);
+      if (cover) {
+        it.coverUrl = cover;
+        await this.addToLibrary(it);
+        window.dispatchEvent(new CustomEvent('ink:library-updated'));
       }
     }
+    this.emitImportProgress('✓ Carpetas sincronizadas · Todo al día', 100, true);
     return this.getLibrary();
   }
 
@@ -497,8 +540,16 @@ export class WebBackendService {
         }
         return pages;
       }
+      const cacheKey = `gdrive_${chapter.pathOrId}`;
       const blob = await this.downloadDriveBlob(chapter.pathOrId);
-      return this.extractPagesFromBlob(blob, chapter.format);
+      try {
+        return await this.extractPagesFromBlob(blob, chapter.format);
+      } catch {
+        // If cached blob was evicted or corrupted by iOS Safari, purge and re-download fresh
+        await this.deleteBlob(cacheKey);
+        const freshBlob = await this.downloadDriveBlob(chapter.pathOrId);
+        return this.extractPagesFromBlob(freshBlob, chapter.format);
+      }
     }
 
     if (chapter.sourceId === 'mangadex') {

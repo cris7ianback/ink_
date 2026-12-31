@@ -279,11 +279,14 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
                       ☑ Elegir carpetas
                     </button>
                   } @else {
+                    <button class="btn" (click)="toggleSelectAllDrive()">
+                      {{ allDriveSelected() ? '☐ Quitar todas' : '☑ Seleccionar todas' }}
+                    </button>
                     <button
                       class="btn btn-primary"
                       [disabled]="selectedDriveIds().size === 0 || importingDrive()"
                       (click)="importSelectedDriveEntries()">
-                      {{ importingDrive() ? 'Importando...' : '+ Importar seleccionadas (' + selectedDriveIds().size + ')' }}
+                      {{ importingDrive() ? 'Importando...' : '+ Importar (' + selectedDriveIds().size + ')' }}
                     </button>
                     <button class="btn" (click)="toggleDriveSelectMode()">Cancelar</button>
                   }
@@ -372,6 +375,21 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
                 </article>
               }
             </div>
+
+            @if (driveSelectMode()) {
+              <div class="floating-select-bar">
+                <button class="btn" (click)="toggleSelectAllDrive()">
+                  {{ allDriveSelected() ? '☐ Quitar todas' : '☑ Todas (' + driveEntries().length + ')' }}
+                </button>
+                <button
+                  class="btn btn-primary"
+                  [disabled]="selectedDriveIds().size === 0 || importingDrive()"
+                  (click)="importSelectedDriveEntries()">
+                  {{ importingDrive() ? 'Importando...' : '+ Importar (' + selectedDriveIds().size + ')' }}
+                </button>
+                <button class="btn" (click)="toggleDriveSelectMode()">✕</button>
+              </div>
+            }
           }
         }
 
@@ -1075,6 +1093,24 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
       border-color: var(--accent);
     }
 
+    .floating-select-bar {
+      position: sticky;
+      bottom: 14px;
+      margin: 18px auto 0;
+      width: fit-content;
+      max-width: 100%;
+      z-index: 30;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border-radius: 14px;
+      background: var(--overlay);
+      backdrop-filter: blur(16px);
+      border: 1px solid var(--border);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+
     .mini-card-btn {
       padding: 4px 8px;
       font-size: 11px;
@@ -1551,6 +1587,9 @@ export class AppComponent implements OnInit {
   readonly driveSelectMode = signal(false);
   readonly selectedDriveIds = signal<Set<string>>(new Set());
   readonly driveImageCount = computed(() => this.driveEntries().filter((e) => e.format === 'image').length);
+  readonly allDriveSelected = computed(
+    () => this.driveEntries().length > 0 && this.selectedDriveIds().size === this.driveEntries().length,
+  );
 
   readonly selectedManga = signal<LibraryItem | null>(null);
   readonly chapters = signal<Chapter[]>([]);
@@ -2065,6 +2104,14 @@ export class AppComponent implements OnInit {
     if (next.has(id)) next.delete(id);
     else next.add(id);
     this.selectedDriveIds.set(next);
+  }
+
+  toggleSelectAllDrive(): void {
+    if (this.allDriveSelected()) {
+      this.selectedDriveIds.set(new Set());
+    } else {
+      this.selectedDriveIds.set(new Set(this.driveEntries().map((e) => e.id)));
+    }
   }
 
   async importSelectedDriveEntries(): Promise<void> {

@@ -1070,7 +1070,8 @@ fun InkApp() {
                                 LazyVerticalGrid(
                                     columns = GridCells.Adaptive(124.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
                                     items(searchResults, key = { "${it.sourceId}_${it.id}" }) { res ->
                                         Column(
@@ -1200,6 +1201,10 @@ fun InkApp() {
                                                 selectedDriveIds = emptySet()
                                             }) { Text("☑ Elegir") }
                                         } else {
+                                            val allSelected = selectedDriveIds.size == driveEntries.size
+                                            OutlinedButton(onClick = {
+                                                selectedDriveIds = if (allSelected) emptySet() else driveEntries.map { it.id }.toSet()
+                                            }) { Text(if (allSelected) "☐ Quitar" else "☑ Todas") }
                                             Button(
                                                 enabled = selectedDriveIds.isNotEmpty(),
                                                 onClick = {
@@ -1212,7 +1217,7 @@ fun InkApp() {
                                             OutlinedButton(onClick = {
                                                 driveSelectMode = false
                                                 selectedDriveIds = emptySet()
-                                            }) { Text("Cancelar") }
+                                            }) { Text("✕") }
                                         }
                                     }
                                     if (driveFolderStack.last().first != "root") {
@@ -1233,7 +1238,8 @@ fun InkApp() {
                                 LazyVerticalGrid(
                                     columns = GridCells.Adaptive(124.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
                                     items(driveEntries, key = { it.id }) { entry ->
                                         val isSelected = entry.id in selectedDriveIds

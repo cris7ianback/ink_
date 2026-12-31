@@ -156,8 +156,9 @@ export class WailsService {
   }
 
   importDriveFolderToLibrary(folderId: string): Promise<LibraryItem[]> {
-    if (!this.isDesktop) return this.web.getLibrary();
-    return this.call<LibraryItem[]>('ImportDriveFolderToLibrary', folderId);
+    return this.isDesktop
+      ? this.call<LibraryItem[]>('ImportDriveFolderToLibrary', folderId)
+      : this.web.importDriveFolderToLibrary(folderId);
   }
 
   cacheDriveFile(fileId: string, format: string): Promise<string> {

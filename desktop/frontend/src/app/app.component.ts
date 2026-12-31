@@ -292,8 +292,8 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
                   }
                 }
                 @if (currentDriveFolderId() !== 'root') {
-                  <button class="btn" (click)="pinCurrentDriveFolderAsHome()">
-                    ★ Fijar carpeta
+                  <button class="btn btn-primary" (click)="useCurrentDriveFolderAsLibrary()" [disabled]="importingDrive()">
+                    {{ importingDrive() ? 'Sincronizando...' : '✓ Usar como mi Biblioteca' }}
                   </button>
                 }
                 <button class="btn" (click)="loadDriveFolder(currentDriveFolderId())">↻ Actualizar</button>
@@ -1696,6 +1696,11 @@ export class AppComponent implements OnInit {
       if (srcs?.length) {
         this.selectedSourceId.set(srcs[0].id);
       }
+      if (s.gdriveConnected && s.gdriveRootFolderId && s.gdriveRootFolderId !== 'root') {
+        void this.wails.scanLocalLibrary().then((items) => {
+          if (items) this.library.set(items);
+        }).catch(() => {});
+      }
     } catch {
       // Running outside Wails runtime (e.g. ng serve preview)
     }
@@ -1935,6 +1940,26 @@ export class AppComponent implements OnInit {
     }
   }
 
+  async useCurrentDriveFolderAsLibrary(): Promise<void> {
+    const bc = this.driveBreadcrumbs();
+    const curr = bc[bc.length - 1];
+    if (!curr) return;
+    this.importingDrive.set(true);
+    try {
+      this.settingsForm.gdriveRootFolderId = curr.id;
+      this.settingsForm.gdriveRootFolderName = curr.name;
+      await this.persistSettings(false);
+      const items = await this.wails.importDriveFolderToLibrary(curr.id);
+      this.library.set(items ?? []);
+      this.tab.set('library');
+      this.notify(`Carpeta "${curr.name}" vinculada — todos tus mangas están en Biblioteca`);
+    } catch (e) {
+      this.notify(String(e));
+    } finally {
+      this.importingDrive.set(false);
+    }
+  }
+
   async pinCurrentDriveFolderAsHome(): Promise<void> {
     const bc = this.driveBreadcrumbs();
     const curr = bc[bc.length - 1];
@@ -1946,17 +1971,40 @@ export class AppComponent implements OnInit {
   }
 
   async pickFromGoogleDrive(): Promise<void> {
+    this.importingDrive.set(true);
     try {
       const picked = await this.wails.openGoogleDrivePicker();
       if (!picked.length) return;
       let latest = this.library();
+      let expandedFolder = false;
       for (const entry of picked) {
+        if (entry.isFolder) {
+          const children = await this.wails.listDriveFolder(entry.id).catch(() => []);
+          const hasMangaChildren = children.some(
+            (c) => c.isFolder || c.format === 'cbz' || c.format === 'zip' || c.format === 'pdf',
+          );
+          if (hasMangaChildren) {
+            this.settingsForm.gdriveRootFolderId = entry.id;
+            this.settingsForm.gdriveRootFolderName = entry.name;
+            await this.persistSettings(false);
+            latest = (await this.wails.importDriveFolderToLibrary(entry.id)) ?? latest;
+            expandedFolder = true;
+            continue;
+          }
+        }
         latest = (await this.wails.addDriveItemToLibrary(entry)) ?? latest;
       }
       this.library.set(latest);
-      this.notify(`${picked.length} manga(s) añadidos desde Google Drive`);
+      if (expandedFolder) {
+        this.tab.set('library');
+        this.notify('Carpeta vinculada — todos tus mangas están en Biblioteca');
+      } else {
+        this.notify(`${picked.length} manga(s) añadidos desde Google Drive`);
+      }
     } catch (e) {
       this.notify(String(e));
+    } finally {
+      this.importingDrive.set(false);
     }
   }
 

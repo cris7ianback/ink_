@@ -486,6 +486,12 @@ fun InkApp() {
         }
     }
 
+    LaunchedEffect(Unit) {
+        if (driveClient.isConnected() && driveClient.rootFolderId != "root") {
+            refreshLibrary()
+        }
+    }
+
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             runCatching {
@@ -1221,12 +1227,35 @@ fun InkApp() {
                                         }
                                     }
                                     if (driveFolderStack.last().first != "root") {
-                                        OutlinedButton(onClick = {
+                                        Button(onClick = {
                                             val curr = driveFolderStack.last()
                                             driveClient.rootFolderId = curr.first
                                             driveClient.rootFolderName = curr.second
-                                            notify("Carpeta \"${curr.second}\" fijada")
-                                        }) { Text("★ Fijar") }
+                                            scope.launch {
+                                                val toImport = driveEntries.filter {
+                                                    it.isFolder || it.format == "cbz" || it.format == "zip" || it.format == "pdf"
+                                                }
+                                                val now = System.currentTimeMillis()
+                                                toImport.forEach { m ->
+                                                    db.libraryDao().upsert(
+                                                        LibraryEntity.fromModel(
+                                                            LibraryItem(
+                                                                id = "gdrive_${m.id}",
+                                                                title = m.name.substringBeforeLast('.'),
+                                                                sourceType = "gdrive",
+                                                                sourceId = "gdrive",
+                                                                pathOrId = m.id,
+                                                                format = m.format,
+                                                                addedAt = now
+                                                            )
+                                                        )
+                                                    )
+                                                }
+                                                activeTab = 0
+                                                notify("Carpeta \"${curr.second}\" vinculada (${toImport.size} mangas)")
+                                                fetchDriveCoversAndPrefetchAsync(toImport)
+                                            }
+                                        }) { Text("✓ Usar como Biblioteca") }
                                     }
                                     OutlinedButton(onClick = {
                                         driveClient.disconnect()

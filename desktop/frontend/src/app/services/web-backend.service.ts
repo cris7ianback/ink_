@@ -808,6 +808,44 @@ export class WebBackendService {
     return 'cached';
   }
 
+  async importDriveFolderToLibrary(folderId: string): Promise<LibraryItem[]> {
+    const entries = await this.listDriveFolder(folderId);
+    const valid = entries.filter((e) => e.isFolder || e.format === 'cbz' || e.format === 'zip' || e.format === 'pdf');
+    const now = Math.floor(Date.now() / 1000);
+    for (const e of valid) {
+      const title = e.name.replace(/\.(cbz|zip|pdf)$/i, '');
+      await this.addToLibrary({
+        id: `gdrive_${e.id}`,
+        title,
+        sourceType: 'gdrive',
+        sourceId: 'gdrive',
+        pathOrId: e.id,
+        format: e.format,
+        coverUrl: e.thumbnailUrl || '',
+        description: '',
+        author: '',
+        addedAt: now,
+        lastReadAt: 0,
+      });
+    }
+    // Fetch HD covers from AniList in background without blocking the UI
+    void (async () => {
+      for (const e of valid) {
+        const title = e.name.replace(/\.(cbz|zip|pdf)$/i, '');
+        const cover = await this.fetchAniListCover(title);
+        if (cover) {
+          const lib = await this.getLibrary();
+          const item = lib.find((i) => i.id === `gdrive_${e.id}`);
+          if (item && !item.coverUrl) {
+            item.coverUrl = cover;
+            this.saveLibrary(lib);
+          }
+        }
+      }
+    })();
+    return this.getLibrary();
+  }
+
   async addDriveItemToLibrary(entry: DriveEntry): Promise<LibraryItem[]> {
     const title = entry.name.replace(/\.(cbz|zip|pdf)$/i, '');
     const coverUrl = (await this.fetchAniListCover(title)) || entry.thumbnailUrl || '';

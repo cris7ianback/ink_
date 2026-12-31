@@ -21,7 +21,8 @@ const KEY_LIBRARY = 'ink_web_library_v1';
 const KEY_PROGRESS = 'ink_web_progress_v1';
 const KEY_GDRIVE_TOKEN = 'ink_web_gdrive_token';
 
-const DEFAULT_WEB_CLIENT_ID = '276262269814-vegk01gt2kj7njrhci76rbgpi7gh8595.apps.googleusercontent.com';
+const DESKTOP_CLIENT_ID = '276262269814-vegk01gt2kj7njrhci76rbgpi7gh8595.apps.googleusercontent.com';
+const DEFAULT_WEB_CLIENT_ID = '276262269814-tpg7jnt2crg984sd0c0nj61jmgaf78p7.apps.googleusercontent.com';
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp']);
 
 function isImageName(name: string): boolean {
@@ -656,8 +657,14 @@ export class WebBackendService {
 
   async connectGoogleDrive(): Promise<void> {
     const settings = await this.getSettings();
-    const clientId = settings.gdriveClientId?.trim() || DEFAULT_WEB_CLIENT_ID;
-    const redirectUri = window.location.origin + window.location.pathname;
+    let clientId = settings.gdriveClientId?.trim() || DEFAULT_WEB_CLIENT_ID;
+    if (clientId === DESKTOP_CLIENT_ID) {
+      clientId = DEFAULT_WEB_CLIENT_ID;
+    }
+    const cleanPath = window.location.pathname.endsWith('/')
+      ? window.location.pathname
+      : window.location.pathname + '/';
+    const redirectUri = window.location.origin + cleanPath;
     const params = new URLSearchParams({
       client_id: clientId,
       redirect_uri: redirectUri,

@@ -83,6 +83,26 @@ export class CloudSyncService {
   readonly session = signal<InkAccountSession | null>(this.loadSession());
   readonly syncing = signal(false);
   readonly lastSyncAt = signal<number>(Number(localStorage.getItem(KEY_LAST_SYNC) || '0'));
+  readonly recoveryToken = signal<string>('');
+
+  constructor() {
+    this.captureRecoveryHash();
+  }
+
+  private captureRecoveryHash(): void {
+    try {
+      const hash = window.location.hash;
+      if (!hash || !hash.includes('type=recovery') || !hash.includes('access_token=')) return;
+      const params = new URLSearchParams(hash.substring(1));
+      const token = params.get('access_token');
+      if (token) {
+        this.recoveryToken.set(token);
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+    } catch {
+      // ignore
+    }
+  }
 
   private loadSession(): InkAccountSession | null {
     try {
@@ -158,6 +178,40 @@ export class CloudSyncService {
 
   signOut(): void {
     this.saveSession(null);
+  }
+
+  async sendPasswordReset(email: string): Promise<void> {
+    const redirectTo = window.location.protocol.startsWith('http')
+      ? new URL('./', document.baseURI).href
+      : 'https://cris7ianback.github.io/ink_/';
+    const resp = await fetch(`${SUPABASE_URL}/auth/v1/recover`, {
+      method: 'POST',
+      headers: this.authHeaders(),
+      body: JSON.stringify({ email: email.trim(), redirect_to: redirectTo }),
+    });
+    if (!resp.ok) {
+      const data = await resp.json().catch(() => ({}));
+      throw new Error(data.msg || data.error_description || data.message || `Error al enviar correo (${resp.status})`);
+    }
+  }
+
+  async completePasswordReset(newPassword: string): Promise<void> {
+    const token = this.recoveryToken();
+    if (!token) throw new Error('Enlace de recuperación inválido o expirado');
+    const resp = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+      method: 'PUT',
+      headers: this.authHeaders(token),
+      body: JSON.stringify({ password: newPassword }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.msg || data.error_description || data.message || `Error al actualizar contraseña (${resp.status})`);
+    }
+    this.recoveryToken.set('');
+  }
+
+  cancelPasswordReset(): void {
+    this.recoveryToken.set('');
   }
 
   private async ensureValidSession(): Promise<InkAccountSession | null> {

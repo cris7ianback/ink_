@@ -1557,6 +1557,20 @@ fun InkApp() {
                                             }
                                         }) { Text("Crear cuenta") }
                                     }
+                                    TextButton(
+                                        onClick = {
+                                            if (accountEmail.isBlank()) {
+                                                notify("Escribe tu correo electrónico arriba primero")
+                                                return@TextButton
+                                            }
+                                            scope.launch {
+                                                runCatching { cloudSync.sendPasswordReset(accountEmail) }
+                                                    .onSuccess { notify("Te enviamos un correo para restablecer tu contraseña") }
+                                                    .onFailure { notify(it.message ?: "Error al enviar correo") }
+                                            }
+                                        },
+                                        modifier = Modifier.padding(top = 4.dp)
+                                    ) { Text("¿Olvidaste tu contraseña?") }
                                 }
                             }
                             item {

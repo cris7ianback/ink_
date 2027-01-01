@@ -47,6 +47,7 @@ export class WebBackendService {
     try {
       const hash = window.location.hash;
       if (!hash || !hash.includes('access_token=')) return;
+      if (hash.includes('type=recovery') || hash.includes('type=signup') || hash.includes('type=magiclink')) return;
       const params = new URLSearchParams(hash.substring(1));
       const token = params.get('access_token');
       const expiresIn = Number(params.get('expires_in') ?? '3600');

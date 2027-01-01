@@ -78,6 +78,28 @@ class CloudSyncClient(context: Context) {
             .remove("user_id").remove("email").apply()
     }
 
+    suspend fun sendPasswordReset(userEmail: String) = withContext(Dispatchers.IO) {
+        val body = buildJsonObject {
+            put("email", userEmail.trim())
+            put("redirect_to", "https://cris7ianback.github.io/ink_/")
+        }.toString().toRequestBody(JSON_MEDIA)
+        val req = Request.Builder()
+            .url("$SUPABASE_URL/auth/v1/recover")
+            .post(body)
+            .header("apikey", SUPABASE_ANON_KEY)
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                val raw = resp.body?.string().orEmpty()
+                val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                val msg = obj?.get("msg")?.jsonPrimitive?.contentOrNull
+                    ?: obj?.get("error_description")?.jsonPrimitive?.contentOrNull
+                    ?: "Error al enviar correo (${resp.code})"
+                error(msg)
+            }
+        }
+    }
+
     suspend fun signIn(userEmail: String, password: String) = withContext(Dispatchers.IO) {
         val body = buildJsonObject {
             put("email", userEmail.trim())

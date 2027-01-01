@@ -441,6 +441,9 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
                   <div class="header-actions">
                     <button class="btn btn-primary" [disabled]="accountBusy()" (click)="loginInkAccount()">Iniciar sesión</button>
                     <button class="btn" [disabled]="accountBusy()" (click)="registerInkAccount()">Crear cuenta</button>
+                    <button class="btn btn-ghost" [disabled]="accountBusy()" (click)="recoverInkPassword()">
+                      ¿Olvidaste tu contraseña?
+                    </button>
                   </div>
                 </div>
               }
@@ -638,6 +641,24 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
                   }
                 </div>
               }
+            </div>
+          </div>
+        </div>
+      }
+
+      <!-- PASSWORD RECOVERY MODAL -->
+      @if (cloudSync.recoveryToken()) {
+        <div class="modal-backdrop">
+          <div class="settings-card recovery-modal" (click)="$event.stopPropagation()">
+            <h3>Restablecer contraseña</h3>
+            <p class="card-desc">Ingresa una nueva contraseña para tu Cuenta Ink (mínimo 6 caracteres).</p>
+            <input class="input" type="password" [(ngModel)]="newRecoveryPassword" placeholder="Nueva contraseña" />
+            <input class="input" type="password" [(ngModel)]="confirmRecoveryPassword" placeholder="Confirmar nueva contraseña" />
+            <div class="header-actions">
+              <button class="btn btn-primary" [disabled]="accountBusy()" (click)="submitNewPassword()">
+                Guardar nueva contraseña
+              </button>
+              <button class="btn" (click)="cloudSync.cancelPasswordReset()">Cancelar</button>
             </div>
           </div>
         </div>
@@ -1486,6 +1507,11 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
       z-index: 40;
     }
 
+    .recovery-modal {
+      margin: auto;
+      width: min(380px, calc(100vw - 32px));
+    }
+
     .detail-drawer {
       width: min(560px, 92vw);
       height: 100%;
@@ -1666,6 +1692,8 @@ export class AppComponent implements OnInit {
   newCustomSourceUrl = '';
   accountEmail = '';
   accountPassword = '';
+  newRecoveryPassword = '';
+  confirmRecoveryPassword = '';
   readonly accountBusy = signal(false);
 
   readonly library = signal<LibraryItem[]>([]);
@@ -2198,6 +2226,44 @@ export class AppComponent implements OnInit {
   logoutInkAccount(): void {
     this.cloudSync.signOut();
     this.notify('Sesión de Cuenta Ink cerrada');
+  }
+
+  async recoverInkPassword(): Promise<void> {
+    if (!this.accountEmail.trim()) {
+      this.notify('Escribe tu correo electrónico arriba primero');
+      return;
+    }
+    this.accountBusy.set(true);
+    try {
+      await this.cloudSync.sendPasswordReset(this.accountEmail);
+      this.notify('Te enviamos un correo para restablecer tu contraseña');
+    } catch (e) {
+      this.notify(String(e));
+    } finally {
+      this.accountBusy.set(false);
+    }
+  }
+
+  async submitNewPassword(): Promise<void> {
+    if (this.newRecoveryPassword.length < 6) {
+      this.notify('La contraseña debe tener al menos 6 caracteres');
+      return;
+    }
+    if (this.newRecoveryPassword !== this.confirmRecoveryPassword) {
+      this.notify('Las contraseñas no coinciden');
+      return;
+    }
+    this.accountBusy.set(true);
+    try {
+      await this.cloudSync.completePasswordReset(this.newRecoveryPassword);
+      this.newRecoveryPassword = '';
+      this.confirmRecoveryPassword = '';
+      this.notify('✓ Contraseña actualizada — ya puedes iniciar sesión');
+    } catch (e) {
+      this.notify(String(e));
+    } finally {
+      this.accountBusy.set(false);
+    }
   }
 
   // ---------- Sources ----------

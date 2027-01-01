@@ -55,6 +55,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -1523,37 +1524,37 @@ fun InkApp() {
                                         Button(onClick = {
                                             if (accountEmail.isBlank() || accountPassword.length < 6) {
                                                 notify("Ingresa correo y contraseña (mín. 6 caracteres)")
-                                                return@Button
-                                            }
-                                            scope.launch {
-                                                runCatching { cloudSync.signIn(accountEmail, accountPassword) }
-                                                    .onSuccess {
-                                                        signedInEmail = cloudSync.email
-                                                        accountPassword = ""
-                                                        notify("Sesión iniciada — sincronizando...")
-                                                        syncCloudNow(silent = false)
-                                                    }
-                                                    .onFailure { notify(it.message ?: "Error al iniciar sesión") }
+                                            } else {
+                                                scope.launch {
+                                                    runCatching { cloudSync.signIn(accountEmail, accountPassword) }
+                                                        .onSuccess {
+                                                            signedInEmail = cloudSync.email
+                                                            accountPassword = ""
+                                                            notify("Sesión iniciada — sincronizando...")
+                                                            syncCloudNow(silent = false)
+                                                        }
+                                                        .onFailure { notify(it.message ?: "Error al iniciar sesión") }
+                                                }
                                             }
                                         }) { Text("Iniciar sesión") }
                                         OutlinedButton(onClick = {
                                             if (accountEmail.isBlank() || accountPassword.length < 6) {
                                                 notify("Ingresa correo y contraseña (mín. 6 caracteres)")
-                                                return@OutlinedButton
-                                            }
-                                            scope.launch {
-                                                runCatching { cloudSync.signUp(accountEmail, accountPassword) }
-                                                    .onSuccess { needsConfirm ->
-                                                        accountPassword = ""
-                                                        if (needsConfirm) {
-                                                            notify("Cuenta creada. Confirma tu correo para iniciar sesión.")
-                                                        } else {
-                                                            signedInEmail = cloudSync.email
-                                                            notify("Cuenta Ink creada — sincronizando...")
-                                                            syncCloudNow(silent = false)
+                                            } else {
+                                                scope.launch {
+                                                    runCatching { cloudSync.signUp(accountEmail, accountPassword) }
+                                                        .onSuccess { needsConfirm ->
+                                                            accountPassword = ""
+                                                            if (needsConfirm) {
+                                                                notify("Cuenta creada. Confirma tu correo para iniciar sesión.")
+                                                            } else {
+                                                                signedInEmail = cloudSync.email
+                                                                notify("Cuenta Ink creada — sincronizando...")
+                                                                syncCloudNow(silent = false)
+                                                            }
                                                         }
-                                                    }
-                                                    .onFailure { notify(it.message ?: "Error al crear cuenta") }
+                                                        .onFailure { notify(it.message ?: "Error al crear cuenta") }
+                                                }
                                             }
                                         }) { Text("Crear cuenta") }
                                     }
@@ -1561,12 +1562,12 @@ fun InkApp() {
                                         onClick = {
                                             if (accountEmail.isBlank()) {
                                                 notify("Escribe tu correo electrónico arriba primero")
-                                                return@TextButton
-                                            }
-                                            scope.launch {
-                                                runCatching { cloudSync.sendPasswordReset(accountEmail) }
-                                                    .onSuccess { notify("Te enviamos un correo para restablecer tu contraseña") }
-                                                    .onFailure { notify(it.message ?: "Error al enviar correo") }
+                                            } else {
+                                                scope.launch {
+                                                    runCatching { cloudSync.sendPasswordReset(accountEmail) }
+                                                        .onSuccess { notify("Te enviamos un correo para restablecer tu contraseña") }
+                                                        .onFailure { notify(it.message ?: "Error al enviar correo") }
+                                                }
                                             }
                                         },
                                         modifier = Modifier.padding(top = 4.dp)

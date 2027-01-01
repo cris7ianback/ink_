@@ -331,7 +331,8 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
             </div>
 
             @if (loadingDrive()) {
-              <div class="empty-state">
+              <div class="empty-state loading-state">
+                <div class="inline-spinner"></div>
                 <p>Cargando carpeta de Google Drive...</p>
               </div>
             } @else if (driveEntries().length === 0) {
@@ -606,7 +607,10 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
             <div class="chapters-section">
               <h3>Capítulos ({{ chapters().length }})</h3>
               @if (loadingChapters()) {
-                <p class="subtitle">Cargando capítulos...</p>
+                <div class="loading-state">
+                  <div class="inline-spinner"></div>
+                  <p class="subtitle">Cargando capítulos desde Google Drive...</p>
+                </div>
               } @else {
                 <div class="list-stack">
                   @for (ch of chapters(); track ch.id) {
@@ -1341,6 +1345,28 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
 
     .offline-pill {
       color: var(--success);
+    }
+
+    .loading-state {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      padding: 28px 16px;
+    }
+
+    .inline-spinner {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      border: 2.5px solid var(--border);
+      border-top-color: var(--accent);
+      animation: ink-spin 0.7s linear infinite;
+    }
+
+    @keyframes ink-spin {
+      to { transform: rotate(360deg); }
     }
 
     .chapter-row {
@@ -2363,6 +2389,7 @@ export class AppComponent implements OnInit {
 
   async loadDriveFolder(folderId: string): Promise<void> {
     this.loadingDrive.set(true);
+    this.driveEntries.set([]);
     try {
       const entries = await this.wails.listDriveFolder(folderId);
       this.driveEntries.set(entries ?? []);

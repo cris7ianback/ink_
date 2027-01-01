@@ -122,7 +122,15 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdf.worker.min.mjs';
         @if (loading()) {
           <div class="center-state">
             <div class="spinner"></div>
-            <p>{{ loadingMessage() }}</p>
+            <p class="loading-title">{{ loadingMessage() }}</p>
+            <div class="loading-bar-wrap">
+              <div class="loading-bar-track">
+                <div class="loading-bar-fill" [style.width.%]="loadingPercent()"></div>
+              </div>
+              @if (loadingPercent() > 0) {
+                <span class="loading-pct">{{ loadingPercent() }}%</span>
+              }
+            </div>
           </div>
         } @else if (error()) {
           <div class="center-state">
@@ -622,12 +630,49 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdf.worker.min.mjs';
     }
 
     .spinner {
-      width: 28px;
-      height: 28px;
+      width: 30px;
+      height: 30px;
       border-radius: 50%;
-      border: 2px solid var(--border);
+      border: 2.5px solid var(--border);
       border-top-color: var(--accent);
       animation: spin 0.7s linear infinite;
+    }
+
+    .loading-title {
+      font-size: 13px;
+      color: var(--text);
+      font-weight: 500;
+      text-align: center;
+      max-width: 280px;
+    }
+
+    .loading-bar-wrap {
+      width: min(260px, 76vw);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .loading-bar-track {
+      width: 100%;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+    }
+
+    .loading-bar-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 999px;
+      transition: width 0.18s ease;
+    }
+
+    .loading-pct {
+      font-size: 11px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
     }
 
     @keyframes spin {
@@ -651,6 +696,7 @@ export class ReaderComponent implements OnChanges, OnDestroy {
   readonly pages = signal<Page[]>([]);
   readonly loading = signal(true);
   readonly loadingMessage = signal('Cargando páginas...');
+  readonly loadingPercent = signal(5);
   readonly error = signal('');
   readonly hudVisible = signal(true);
   readonly settingsOpen = signal(false);
@@ -662,19 +708,29 @@ export class ReaderComponent implements OnChanges, OnDestroy {
 
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private pdfObjectUrls: string[] = [];
+  private readonly onReaderProgress = (ev: Event): void => {
+    const detail = (ev as CustomEvent<{ label: string; percent: number }>).detail;
+    if (!detail) return;
+    this.loadingMessage.set(detail.label);
+    this.loadingPercent.set(detail.percent);
+  };
 
-  constructor(private wails: WailsService) {}
+  constructor(private wails: WailsService) {
+    window.addEventListener('ink:reader-progress', this.onReaderProgress);
+  }
 
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['chapter']) {
       this.readingMode.set(this.defaultReadingMode);
       this.zoomMode.set(this.defaultZoomMode);
       this.zoomScale.set(1);
+      this.loadingPercent.set(5);
       void this.loadChapter();
     }
   }
 
   ngOnDestroy(): void {
+    window.removeEventListener('ink:reader-progress', this.onReaderProgress);
     this.flushSaveProgress();
     this.revokePdfUrls();
   }

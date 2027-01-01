@@ -631,6 +631,7 @@ export class WebBackendService {
     }
     // Load directly from Uint8Array (zero FileReader / Blob I/O -> immune to iOS Safari NotReadableError)
     // Works for .cbz, .zip, .epub, and ZIP-backed .cbr files!
+    this.emitReaderProgress('Abriendo archivo...', 72);
     const zip = await JSZip.loadAsync(bytes);
     const names = Object.keys(zip.files)
       .filter((k) => !zip.files[k].dir && !k.includes('__MACOSX') && isImageName(k))
@@ -650,6 +651,11 @@ export class WebBackendService {
         format: 'image',
         name: names[i],
       });
+      if (i % 10 === 0 || i === names.length - 1) {
+        const pct = 72 + Math.round(((i + 1) / names.length) * 28);
+        this.emitReaderProgress(`Preparando páginas (${i + 1}/${names.length})...`, pct);
+        await new Promise((r) => setTimeout(r, 0));
+      }
     }
     return pages;
   }
@@ -1020,14 +1026,27 @@ export class WebBackendService {
     return out.sort((a, b) => (a.isFolder !== b.isFolder ? (a.isFolder ? -1 : 1) : naturalCompare(a.name, b.name)));
   }
 
+  private emitReaderProgress(label: string, percent: number): void {
+    window.dispatchEvent(
+      new CustomEvent('ink:reader-progress', {
+        detail: { label, percent: Math.min(100, Math.max(0, Math.round(percent))) },
+      }),
+    );
+  }
+
   private async downloadDriveBuffer(fileId: string, skipCache = false): Promise<{ buffer: ArrayBuffer; type: string }> {
     const cacheKey = `gdrive_${fileId}`;
     if (!skipCache) {
+      this.emitReaderProgress('Verificando caché offline...', 5);
       const existing = await this.getBuffer(cacheKey);
-      if (existing) return existing;
+      if (existing) {
+        this.emitReaderProgress('Cargado desde caché offline', 70);
+        return existing;
+      }
     }
     const token = this.getDriveToken();
     if (!token) throw new Error('Sesión de Google Drive expirada. Vuelve a conectar Google Drive.');
+    this.emitReaderProgress('Conectando con Google Drive...', 8);
     const resp = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -1037,7 +1056,47 @@ export class WebBackendService {
     }
     if (!resp.ok) throw new Error(`Drive download HTTP ${resp.status}`);
     const type = resp.headers.get('content-type') || 'application/octet-stream';
-    const buffer = await resp.arrayBuffer();
+    const totalBytes = Number(resp.headers.get('content-length') || '0');
+
+    let buffer: ArrayBuffer;
+    if (resp.body && typeof resp.body.getReader === 'function') {
+      const reader = resp.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let received = 0;
+      let lastEmit = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          received += value.byteLength;
+          const now = Date.now();
+          if (now - lastEmit >= 120) {
+            lastEmit = now;
+            const mb = (received / (1024 * 1024)).toFixed(1);
+            if (totalBytes > 0) {
+              const totalMb = (totalBytes / (1024 * 1024)).toFixed(1);
+              const pct = 10 + Math.round((received / totalBytes) * 60);
+              this.emitReaderProgress(`Descargando tomo... ${mb} / ${totalMb} MB`, pct);
+            } else {
+              this.emitReaderProgress(`Descargando tomo... ${mb} MB`, 40);
+            }
+          }
+        }
+      }
+      const combined = new Uint8Array(received);
+      let offset = 0;
+      for (const c of chunks) {
+        combined.set(c, offset);
+        offset += c.byteLength;
+      }
+      buffer = combined.buffer;
+    } else {
+      this.emitReaderProgress('Descargando tomo de Google Drive...', 40);
+      buffer = await resp.arrayBuffer();
+    }
+
+    this.emitReaderProgress('Descarga completa', 70);
     await this.putBuffer(cacheKey, buffer, type);
     return { buffer, type };
   }

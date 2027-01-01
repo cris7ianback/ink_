@@ -33,8 +33,9 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdf.worker.min.mjs';
       <!-- Top HUD -->
       <header class="hud hud-top" [class.hidden]="!hudVisible()">
         <div class="hud-left">
-          <button class="btn btn-ghost" (click)="closeReader()" title="Volver (Esc)">
-            ← Volver
+          <button class="btn btn-ghost back-btn" (click)="closeReader()" title="Volver (Esc)">
+            <span class="back-arrow">←</span>
+            <span class="desktop-only">Volver</span>
           </button>
           <div class="titles">
             <div class="manga-title">{{ manga.title }}</div>
@@ -42,52 +43,69 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdf.worker.min.mjs';
           </div>
         </div>
 
-        <div class="hud-controls">
-          <div class="segmented">
-            <button
-              [class.active]="readingMode() === 'webtoon'"
-              (click)="setReadingMode('webtoon')"
-              title="Modo Cascada (Webtoon)">
-              Cascada
-            </button>
-            <button
-              [class.active]="readingMode() === 'rtl'"
-              (click)="setReadingMode('rtl')"
-              title="Página a página (Japonés RTL)">
-              RTL
-            </button>
-            <button
-              [class.active]="readingMode() === 'ltr'"
-              (click)="setReadingMode('ltr')"
-              title="Página a página (Occidental LTR)">
-              LTR
-            </button>
+        <button
+          class="btn mobile-settings-btn"
+          [class.btn-primary]="settingsOpen()"
+          (click)="settingsOpen.set(!settingsOpen())"
+          title="Ajustes de lectura">
+          ⚙ Vista
+        </button>
+
+        <div class="hud-controls" [class.mobile-open]="settingsOpen()">
+          <div class="control-row">
+            <span class="control-label mobile-only">Lectura</span>
+            <div class="segmented">
+              <button
+                [class.active]="readingMode() === 'webtoon'"
+                (click)="setReadingMode('webtoon')"
+                title="Modo Cascada (Webtoon)">
+                Cascada
+              </button>
+              <button
+                [class.active]="readingMode() === 'rtl'"
+                (click)="setReadingMode('rtl')"
+                title="Página a página (Japonés RTL)">
+                RTL
+              </button>
+              <button
+                [class.active]="readingMode() === 'ltr'"
+                (click)="setReadingMode('ltr')"
+                title="Página a página (Occidental LTR)">
+                LTR
+              </button>
+            </div>
           </div>
 
-          <div class="segmented">
-            <button
-              [class.active]="zoomMode() === 'fit-width'"
-              (click)="setZoomMode('fit-width')">
-              Ancho
-            </button>
-            <button
-              [class.active]="zoomMode() === 'fit-height'"
-              (click)="setZoomMode('fit-height')">
-              Alto
-            </button>
-            <button
-              [class.active]="zoomMode() === 'original'"
-              (click)="setZoomMode('original')">
-              1:1
-            </button>
+          <div class="control-row">
+            <span class="control-label mobile-only">Ajuste</span>
+            <div class="segmented">
+              <button
+                [class.active]="zoomMode() === 'fit-width'"
+                (click)="setZoomMode('fit-width')">
+                Ancho
+              </button>
+              <button
+                [class.active]="zoomMode() === 'fit-height'"
+                (click)="setZoomMode('fit-height')">
+                Alto
+              </button>
+              <button
+                [class.active]="zoomMode() === 'original'"
+                (click)="setZoomMode('original')">
+                1:1
+              </button>
+            </div>
           </div>
 
-          <div class="zoom-box">
-            <button class="btn btn-ghost icon-btn" (click)="adjustZoom(-0.15)" title="Alejar (-)">−</button>
-            <span class="zoom-label" (click)="resetZoom()" title="Restablecer zoom (0)">
-              {{ Math.round(zoomScale() * 100) }}%
-            </span>
-            <button class="btn btn-ghost icon-btn" (click)="adjustZoom(0.15)" title="Acercar (+)">+</button>
+          <div class="control-row">
+            <span class="control-label mobile-only">Zoom</span>
+            <div class="zoom-box">
+              <button class="btn btn-ghost icon-btn" (click)="adjustZoom(-0.15)" title="Alejar (-)">−</button>
+              <span class="zoom-label" (click)="resetZoom()" title="Restablecer zoom (0)">
+                {{ Math.round(zoomScale() * 100) }}%
+              </span>
+              <button class="btn btn-ghost icon-btn" (click)="adjustZoom(0.15)" title="Acercar (+)">+</button>
+            </div>
           </div>
         </div>
       </header>
@@ -151,10 +169,11 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdf.worker.min.mjs';
       <!-- Bottom HUD -->
       <footer class="hud hud-bottom" [class.hidden]="!hudVisible()">
         <button
-          class="btn"
+          class="btn nav-ch-btn"
           [disabled]="!hasPrevChapter()"
-          (click)="goAdjacentChapter(-1)">
-          ← Cap. anterior
+          (click)="goAdjacentChapter(-1)"
+          title="Capítulo anterior">
+          ← <span class="desktop-only">Cap. anterior</span>
         </button>
 
         <div class="scrubber">
@@ -168,14 +187,15 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdf.worker.min.mjs';
             [value]="currentPageIndex()"
             [dir]="readingMode() === 'rtl' ? 'rtl' : 'ltr'"
             (input)="onScrub($event)" />
-          <span class="saved-indicator">{{ savedLabel() }}</span>
+          <span class="saved-indicator desktop-only">{{ savedLabel() }}</span>
         </div>
 
         <button
-          class="btn"
+          class="btn nav-ch-btn"
           [disabled]="!hasNextChapter()"
-          (click)="goAdjacentChapter(1)">
-          Cap. siguiente →
+          (click)="goAdjacentChapter(1)"
+          title="Capítulo siguiente">
+          <span class="desktop-only">Cap. siguiente</span> →
         </button>
       </footer>
     </div>
@@ -264,6 +284,109 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdf.worker.min.mjs';
       align-items: center;
       gap: 10px;
       flex-wrap: wrap;
+    }
+
+    .control-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .mobile-settings-btn,
+    .mobile-only {
+      display: none;
+    }
+
+    .back-btn {
+      padding: 6px 10px;
+    }
+
+    .back-arrow {
+      font-size: 16px;
+      line-height: 1;
+    }
+
+    @media (max-width: 768px) {
+      .desktop-only {
+        display: none;
+      }
+
+      .mobile-only {
+        display: inline-block;
+      }
+
+      .mobile-settings-btn {
+        display: inline-flex;
+        padding: 7px 12px;
+        font-size: 12px;
+        border-radius: 999px;
+      }
+
+      .hud {
+        gap: 10px;
+        padding: 10px 14px;
+      }
+
+      .hud-top {
+        padding-top: calc(10px + env(safe-area-inset-top));
+      }
+
+      .hud-bottom {
+        padding-bottom: calc(12px + env(safe-area-inset-bottom));
+      }
+
+      .hud-left {
+        flex: 1;
+        min-width: 0;
+        gap: 8px;
+      }
+
+      .manga-title,
+      .chapter-title {
+        max-width: 100%;
+      }
+
+      .hud-controls {
+        display: none;
+      }
+
+      .hud-controls.mobile-open {
+        position: fixed;
+        top: calc(58px + env(safe-area-inset-top));
+        left: 14px;
+        right: 14px;
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 12px;
+        padding: 14px 16px;
+        border-radius: 16px;
+        background: rgba(18, 18, 18, 0.96);
+        backdrop-filter: blur(20px);
+        border: 1px solid var(--border);
+        box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+        z-index: 65;
+      }
+
+      .control-row {
+        justify-content: space-between;
+      }
+
+      .control-label {
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--text-muted);
+      }
+
+      .nav-ch-btn {
+        padding: 8px 12px;
+        border-radius: 999px;
+      }
+
+      .page-counter {
+        min-width: 52px;
+        font-size: 12px;
+      }
     }
 
     .segmented {
@@ -457,6 +580,7 @@ export class ReaderComponent implements OnChanges, OnDestroy {
   readonly loadingMessage = signal('Cargando páginas...');
   readonly error = signal('');
   readonly hudVisible = signal(true);
+  readonly settingsOpen = signal(false);
   readonly readingMode = signal<ReadingMode>('webtoon');
   readonly zoomMode = signal<ZoomMode>('fit-width');
   readonly zoomScale = signal(1);
@@ -601,7 +725,10 @@ export class ReaderComponent implements OnChanges, OnDestroy {
     const ratio = e.clientX / width;
 
     if (this.readingMode() === 'webtoon') {
-      this.hudVisible.update((v) => !v);
+      this.hudVisible.update((v) => {
+        if (v) this.settingsOpen.set(false);
+        return !v;
+      });
       return;
     }
 
@@ -612,7 +739,10 @@ export class ReaderComponent implements OnChanges, OnDestroy {
       if (this.readingMode() === 'rtl') this.prevPage();
       else this.nextPage();
     } else {
-      this.hudVisible.update((v) => !v);
+      this.hudVisible.update((v) => {
+        if (v) this.settingsOpen.set(false);
+        return !v;
+      });
     }
   }
 
@@ -620,6 +750,16 @@ export class ReaderComponent implements OnChanges, OnDestroy {
     if (this.readingMode() !== 'webtoon') return;
     const el = this.viewportRef?.nativeElement;
     if (!el) return;
+
+    // If user reached the bottom of the scroll container, mark the very last page
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 28 && this.pages().length > 0) {
+      const lastIdx = this.pages().length - 1;
+      if (this.currentPageIndex() !== lastIdx) {
+        this.currentPageIndex.set(lastIdx);
+      }
+      this.scheduleSaveProgress();
+      return;
+    }
 
     const imgs = el.querySelectorAll<HTMLImageElement>('img[data-page-index]');
     const midY = el.getBoundingClientRect().top + el.clientHeight * 0.35;

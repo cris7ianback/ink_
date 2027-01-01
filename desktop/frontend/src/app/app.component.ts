@@ -608,22 +608,26 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
               } @else {
                 <div class="list-stack">
                   @for (ch of chapters(); track ch.id) {
-                    <div class="list-row clickable" (click)="openChapter(manga, ch)">
-                      <div class="row-main">
+                    <div class="list-row clickable chapter-row" (click)="openChapter(manga, ch)">
+                      <div class="chapter-row-top">
                         <span class="row-title">{{ ch.title }}</span>
-                        @if (getChapterBadge(ch); as cb) {
-                          <span class="pill" [class.offline-pill]="cb.done">{{ cb.label }}</span>
-                        }
-                        @if (ch.language) {
-                          <span class="pill">{{ ch.language }}</span>
-                        }
-                        @if (ch.isOffline) {
-                          <span class="pill offline-pill">Offline</span>
-                        }
+                        <span class="subtitle chapter-fmt">
+                          {{ ch.pageCount > 0 ? ch.pageCount + ' págs' : ch.format.toUpperCase() }}
+                        </span>
                       </div>
-                      <span class="subtitle">
-                        {{ ch.pageCount > 0 ? ch.pageCount + ' págs' : ch.format.toUpperCase() }}
-                      </span>
+                      @if (getChapterBadge(ch) || ch.language || ch.isOffline) {
+                        <div class="chapter-badges">
+                          @if (getChapterBadge(ch); as cb) {
+                            <span class="pill" [class.offline-pill]="cb.done">{{ cb.label }}</span>
+                          }
+                          @if (ch.language) {
+                            <span class="pill">{{ ch.language }}</span>
+                          }
+                          @if (ch.isOffline) {
+                            <span class="pill offline-pill">Offline</span>
+                          }
+                        </div>
+                      }
                     </div>
                   }
                 </div>
@@ -1335,6 +1339,32 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
 
     .offline-pill {
       color: var(--success);
+    }
+
+    .chapter-row {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 6px;
+    }
+
+    .chapter-row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .chapter-fmt {
+      flex-shrink: 0;
+      font-size: 11px;
+    }
+
+    .chapter-badges {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
     }
 
     .settings-grid {

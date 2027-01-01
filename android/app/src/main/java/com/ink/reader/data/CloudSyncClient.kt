@@ -84,7 +84,7 @@ class CloudSyncClient(context: Context) {
             put("redirect_to", "https://cris7ianback.github.io/ink_/")
         }.toString().toRequestBody(JSON_MEDIA)
         val req = Request.Builder()
-            .url("$SUPABASE_URL/auth/v1/recover")
+            .url("$SUPABASE_URL/auth/v1/recover?redirect_to=https%3A%2F%2Fcris7ianback.github.io%2Fink_%2F")
             .post(body)
             .header("apikey", SUPABASE_ANON_KEY)
             .build()

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ink-pwa-v17';
+const CACHE_NAME = 'ink-pwa-v18';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

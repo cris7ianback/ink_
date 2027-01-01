@@ -184,11 +184,14 @@ export class CloudSyncService {
     const redirectTo = window.location.protocol.startsWith('http')
       ? new URL('./', document.baseURI).href
       : 'https://cris7ianback.github.io/ink_/';
-    const resp = await fetch(`${SUPABASE_URL}/auth/v1/recover`, {
-      method: 'POST',
-      headers: this.authHeaders(),
-      body: JSON.stringify({ email: email.trim(), redirect_to: redirectTo }),
-    });
+    const resp = await fetch(
+      `${SUPABASE_URL}/auth/v1/recover?redirect_to=${encodeURIComponent(redirectTo)}`,
+      {
+        method: 'POST',
+        headers: this.authHeaders(),
+        body: JSON.stringify({ email: email.trim(), redirect_to: redirectTo }),
+      },
+    );
     if (!resp.ok) {
       const data = await resp.json().catch(() => ({}));
       throw new Error(data.msg || data.error_description || data.message || `Error al enviar correo (${resp.status})`);

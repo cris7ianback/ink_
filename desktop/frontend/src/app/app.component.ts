@@ -502,17 +502,27 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
 
             <section class="settings-card">
               <h3>Fuentes web personalizadas</h3>
-              <p class="card-desc">Agrega cualquier página de mangas compatible (ej. anzmangashd.com, sitios MyMangaReader o Madara).</p>
+              <p class="card-desc">Agrega o edita cualquier página de mangas compatible (ej. anzmangashd.com, sitios MyMangaReader o Madara).</p>
               <div class="opds-form">
                 <input class="input" [(ngModel)]="newCustomSourceName" placeholder="Nombre (ej. AnzMangasHD)" />
                 <input class="input" [(ngModel)]="newCustomSourceUrl" placeholder="URL (ej. https://www.anzmangashd.com/)" />
-                <button class="btn btn-primary" (click)="addCustomSource()">+ Añadir fuente web</button>
+                <div class="header-actions">
+                  <button class="btn btn-primary" (click)="addCustomSource()">
+                    {{ editingCustomSourceId ? '✓ Guardar cambios' : '+ Añadir fuente web' }}
+                  </button>
+                  @if (editingCustomSourceId) {
+                    <button class="btn" (click)="cancelEditCustomSource()">Cancelar</button>
+                  }
+                </div>
               </div>
               <div class="mini-list">
                 @for (cs of settingsForm.customSources ?? []; track cs.id) {
                   <div class="mini-row">
                     <span>{{ cs.name }} <small>({{ cs.baseUrl }})</small></span>
-                    <button class="btn btn-danger" (click)="removeCustomSource(cs.id)">Quitar</button>
+                    <div class="row-actions">
+                      <button class="btn" (click)="editCustomSource(cs)">Editar</button>
+                      <button class="btn btn-danger" (click)="removeCustomSource(cs.id)">Quitar</button>
+                    </div>
                   </div>
                 }
               </div>
@@ -527,13 +537,23 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
                   <input class="input" [(ngModel)]="newOpdsUser" placeholder="Usuario (opcional)" />
                   <input class="input" type="password" [(ngModel)]="newOpdsPass" placeholder="Contraseña (opcional)" />
                 </div>
-                <button class="btn" (click)="addOpds()">+ Añadir servidor OPDS</button>
+                <div class="header-actions">
+                  <button class="btn" (click)="addOpds()">
+                    {{ editingOpdsId ? '✓ Guardar cambios' : '+ Añadir servidor OPDS' }}
+                  </button>
+                  @if (editingOpdsId) {
+                    <button class="btn" (click)="cancelEditOpds()">Cancelar</button>
+                  }
+                </div>
               </div>
               <div class="mini-list">
                 @for (feed of settingsForm.opdsFeeds; track feed.id) {
                   <div class="mini-row">
                     <span>{{ feed.name }} <small>({{ feed.url }})</small></span>
-                    <button class="btn btn-danger" (click)="removeOpds(feed.id)">Quitar</button>
+                    <div class="row-actions">
+                      <button class="btn" (click)="editOpds(feed)">Editar</button>
+                      <button class="btn btn-danger" (click)="removeOpds(feed.id)">Quitar</button>
+                    </div>
                   </div>
                 }
               </div>
@@ -1688,8 +1708,10 @@ export class AppComponent implements OnInit {
   newOpdsUrl = '';
   newOpdsUser = '';
   newOpdsPass = '';
+  editingOpdsId = '';
   newCustomSourceName = '';
   newCustomSourceUrl = '';
+  editingCustomSourceId = '';
   accountEmail = '';
   accountPassword = '';
   newRecoveryPassword = '';
@@ -2651,19 +2673,35 @@ export class AppComponent implements OnInit {
     if (showToast) this.notify('Ajustes guardados');
   }
 
+  editCustomSource(cs: { id: string; name: string; baseUrl: string }): void {
+    this.editingCustomSourceId = cs.id;
+    this.newCustomSourceName = cs.name;
+    this.newCustomSourceUrl = cs.baseUrl;
+  }
+
+  cancelEditCustomSource(): void {
+    this.editingCustomSourceId = '';
+    this.newCustomSourceName = '';
+    this.newCustomSourceUrl = '';
+  }
+
   async addCustomSource(): Promise<void> {
     if (!this.newCustomSourceName.trim() || !this.newCustomSourceUrl.trim()) return;
+    const wasEditing = this.editingCustomSourceId;
+    if (wasEditing) {
+      await this.wails.removeCustomSource(wasEditing);
+    }
     const srcs = await this.wails.addCustomSource(this.newCustomSourceName, this.newCustomSourceUrl);
     this.sources.set(srcs);
     const s = await this.wails.getSettings();
     this.settings.set(s);
     this.settingsForm = structuredClone(s);
-    this.newCustomSourceName = '';
-    this.newCustomSourceUrl = '';
-    this.notify('Fuente web añadida');
+    this.cancelEditCustomSource();
+    this.notify(wasEditing ? 'Fuente web actualizada' : 'Fuente web añadida');
   }
 
   async removeCustomSource(id: string): Promise<void> {
+    if (this.editingCustomSourceId === id) this.cancelEditCustomSource();
     const srcs = await this.wails.removeCustomSource(id);
     this.sources.set(srcs);
     const s = await this.wails.getSettings();
@@ -2672,8 +2710,28 @@ export class AppComponent implements OnInit {
     this.notify('Fuente web eliminada');
   }
 
+  editOpds(feed: { id: string; name: string; url: string; username: string; password: string }): void {
+    this.editingOpdsId = feed.id;
+    this.newOpdsName = feed.name;
+    this.newOpdsUrl = feed.url;
+    this.newOpdsUser = feed.username || '';
+    this.newOpdsPass = feed.password || '';
+  }
+
+  cancelEditOpds(): void {
+    this.editingOpdsId = '';
+    this.newOpdsName = '';
+    this.newOpdsUrl = '';
+    this.newOpdsUser = '';
+    this.newOpdsPass = '';
+  }
+
   async addOpds(): Promise<void> {
     if (!this.newOpdsName.trim() || !this.newOpdsUrl.trim()) return;
+    const wasEditing = this.editingOpdsId;
+    if (wasEditing) {
+      await this.wails.removeOPDSFeed(wasEditing);
+    }
     const srcs = await this.wails.addOPDSFeed(
       this.newOpdsName,
       this.newOpdsUrl,
@@ -2684,14 +2742,12 @@ export class AppComponent implements OnInit {
     const s = await this.wails.getSettings();
     this.settings.set(s);
     this.settingsForm = structuredClone(s);
-    this.newOpdsName = '';
-    this.newOpdsUrl = '';
-    this.newOpdsUser = '';
-    this.newOpdsPass = '';
-    this.notify('Servidor OPDS añadido');
+    this.cancelEditOpds();
+    this.notify(wasEditing ? 'Servidor OPDS actualizado' : 'Servidor OPDS añadido');
   }
 
   async removeOpds(id: string): Promise<void> {
+    if (this.editingOpdsId === id) this.cancelEditOpds();
     const srcs = await this.wails.removeOPDSFeed(id);
     this.sources.set(srcs);
     const s = await this.wails.getSettings();

@@ -79,18 +79,29 @@ export class WebBackendService {
     return this.dbPromise;
   }
 
+  private async putBuffer(key: string, buffer: ArrayBuffer, type = 'application/octet-stream'): Promise<void> {
+    // Skip IndexedDB caching for very large volumes (>45 MB) to avoid iOS Safari quota/IO failures
+    if (buffer.byteLength > 45 * 1024 * 1024) return;
+    try {
+      const db = await this.openIDB();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_BLOBS, 'readwrite');
+        tx.objectStore(STORE_BLOBS).put({ buffer, type }, key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch {
+      // Best-effort offline cache: never block reading if iOS Safari rejects IndexedDB write
+    }
+  }
+
   private async putBlob(key: string, blob: Blob): Promise<void> {
-    // Store ArrayBuffer instead of raw Blob to avoid iOS Safari's
-    // "NotReadableError: The I/O read operation failed" on cached Blobs.
-    const buffer = await blob.arrayBuffer();
-    const record = { buffer, type: blob.type || 'application/octet-stream' };
-    const db = await this.openIDB();
-    return new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_BLOBS, 'readwrite');
-      tx.objectStore(STORE_BLOBS).put(record, key);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
+    try {
+      const buffer = await blob.arrayBuffer();
+      await this.putBuffer(key, buffer, blob.type || 'application/octet-stream');
+    } catch {
+      // ignore
+    }
   }
 
   private async deleteBlob(key: string): Promise<void> {
@@ -107,30 +118,39 @@ export class WebBackendService {
     }
   }
 
-  private async getBlob(key: string): Promise<Blob | null> {
-    const db = await this.openIDB();
-    const raw = await new Promise<unknown>((resolve, reject) => {
-      const tx = db.transaction(STORE_BLOBS, 'readonly');
-      const req = tx.objectStore(STORE_BLOBS).get(key);
-      req.onsuccess = () => resolve(req.result ?? null);
-      req.onerror = () => reject(req.error);
-    });
-    if (!raw) return null;
-    if (raw instanceof Blob) {
-      // Legacy Blob entry: verify iOS Safari can still read it; otherwise purge it
-      try {
-        await raw.slice(0, 1).arrayBuffer();
-        return raw;
-      } catch {
-        await this.deleteBlob(key);
-        return null;
+  private async getBuffer(key: string): Promise<{ buffer: ArrayBuffer; type: string } | null> {
+    try {
+      const db = await this.openIDB();
+      const raw = await new Promise<unknown>((resolve, reject) => {
+        const tx = db.transaction(STORE_BLOBS, 'readonly');
+        const req = tx.objectStore(STORE_BLOBS).get(key);
+        req.onsuccess = () => resolve(req.result ?? null);
+        req.onerror = () => reject(req.error);
+      });
+      if (!raw) return null;
+      if (raw instanceof Blob) {
+        try {
+          const buffer = await raw.arrayBuffer();
+          return { buffer, type: raw.type || 'application/octet-stream' };
+        } catch {
+          await this.deleteBlob(key);
+          return null;
+        }
       }
+      const rec = raw as { buffer?: ArrayBuffer; type?: string };
+      if (rec?.buffer instanceof ArrayBuffer) {
+        return { buffer: rec.buffer, type: rec.type || 'application/octet-stream' };
+      }
+      return null;
+    } catch {
+      await this.deleteBlob(key);
+      return null;
     }
-    const rec = raw as { buffer?: ArrayBuffer; type?: string };
-    if (rec?.buffer instanceof ArrayBuffer) {
-      return new Blob([rec.buffer], { type: rec.type || 'application/octet-stream' });
-    }
-    return null;
+  }
+
+  private async getBlob(key: string): Promise<Blob | null> {
+    const rec = await this.getBuffer(key);
+    return rec ? new Blob([rec.buffer], { type: rec.type }) : null;
   }
 
   private async listBlobKeys(): Promise<string[]> {
@@ -535,20 +555,21 @@ export class WebBackendService {
         const entries = (await this.listDriveFolder(chapter.pathOrId)).filter((e) => e.format === 'image');
         const pages: Page[] = [];
         for (let i = 0; i < entries.length; i++) {
-          const blob = await this.downloadDriveBlob(entries[i].id);
+          const rec = await this.downloadDriveBuffer(entries[i].id);
+          const blob = new Blob([rec.buffer], { type: rec.type || 'image/jpeg' });
           pages.push({ index: i, url: URL.createObjectURL(blob), format: 'image', name: entries[i].name });
         }
         return pages;
       }
       const cacheKey = `gdrive_${chapter.pathOrId}`;
-      const blob = await this.downloadDriveBlob(chapter.pathOrId);
+      const rec = await this.downloadDriveBuffer(chapter.pathOrId);
       try {
-        return await this.extractPagesFromBlob(blob, chapter.format);
+        return await this.extractPagesFromBuffer(rec.buffer, chapter.format, rec.type);
       } catch {
-        // If cached blob was evicted or corrupted by iOS Safari, purge and re-download fresh
+        // If cached buffer failed to parse, purge and re-download fresh directly in memory
         await this.deleteBlob(cacheKey);
-        const freshBlob = await this.downloadDriveBlob(chapter.pathOrId);
-        return this.extractPagesFromBlob(freshBlob, chapter.format);
+        const fresh = await this.downloadDriveBuffer(chapter.pathOrId, true);
+        return this.extractPagesFromBuffer(fresh.buffer, chapter.format, fresh.type);
       }
     }
 
@@ -570,20 +591,26 @@ export class WebBackendService {
     return [];
   }
 
-  private async extractPagesFromBlob(blob: Blob, format: string): Promise<Page[]> {
+  private async extractPagesFromBuffer(buffer: ArrayBuffer, format: string, mimeType = ''): Promise<Page[]> {
     if (format === 'pdf') {
-      return [{ index: 0, url: URL.createObjectURL(blob), format: 'pdf', name: 'Documento.pdf' }];
+      const pdfBlob = new Blob([buffer], { type: mimeType || 'application/pdf' });
+      return [{ index: 0, url: URL.createObjectURL(pdfBlob), format: 'pdf', name: 'Documento.pdf' }];
     }
     if (format === 'image') {
-      return [{ index: 0, url: URL.createObjectURL(blob), format: 'image', name: 'Página 1' }];
+      const imgBlob = new Blob([buffer], { type: mimeType || 'image/jpeg' });
+      return [{ index: 0, url: URL.createObjectURL(imgBlob), format: 'image', name: 'Página 1' }];
     }
-    const zip = await JSZip.loadAsync(blob);
+    // Load directly from Uint8Array (zero FileReader / Blob I/O -> immune to iOS Safari NotReadableError)
+    const zip = await JSZip.loadAsync(new Uint8Array(buffer));
     const names = Object.keys(zip.files)
       .filter((k) => !zip.files[k].dir && !k.includes('__MACOSX') && isImageName(k))
       .sort(naturalCompare);
     const pages: Page[] = [];
     for (let i = 0; i < names.length; i++) {
-      const imgBlob = await zip.files[names[i]].async('blob');
+      const ext = names[i].split('.').pop()?.toLowerCase() ?? 'jpg';
+      const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : ext === 'gif' ? 'image/gif' : 'image/jpeg';
+      const bytes = await zip.files[names[i]].async('uint8array');
+      const imgBlob = new Blob([bytes], { type: mime });
       pages.push({
         index: i,
         url: URL.createObjectURL(imgBlob),
@@ -592,6 +619,11 @@ export class WebBackendService {
       });
     }
     return pages;
+  }
+
+  private async extractPagesFromBlob(blob: Blob, format: string): Promise<Page[]> {
+    const buffer = await blob.arrayBuffer();
+    return this.extractPagesFromBuffer(buffer, format, blob.type);
   }
 
   // ---------- Progress ----------
@@ -893,23 +925,30 @@ export class WebBackendService {
     return out.sort((a, b) => (a.isFolder !== b.isFolder ? (a.isFolder ? -1 : 1) : naturalCompare(a.name, b.name)));
   }
 
-  private async downloadDriveBlob(fileId: string): Promise<Blob> {
+  private async downloadDriveBuffer(fileId: string, skipCache = false): Promise<{ buffer: ArrayBuffer; type: string }> {
     const cacheKey = `gdrive_${fileId}`;
-    const existing = await this.getBlob(cacheKey);
-    if (existing) return existing;
+    if (!skipCache) {
+      const existing = await this.getBuffer(cacheKey);
+      if (existing) return existing;
+    }
     const token = this.getDriveToken();
-    if (!token) throw new Error('Sesión de Google Drive expirada');
+    if (!token) throw new Error('Sesión de Google Drive expirada. Vuelve a conectar Google Drive.');
     const resp = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
       headers: { Authorization: `Bearer ${token}` },
     });
+    if (resp.status === 401) {
+      localStorage.removeItem(KEY_GDRIVE_TOKEN);
+      throw new Error('Sesión de Google Drive expirada. Vuelve a conectar Google Drive.');
+    }
     if (!resp.ok) throw new Error(`Drive download HTTP ${resp.status}`);
-    const blob = await resp.blob();
-    await this.putBlob(cacheKey, blob);
-    return blob;
+    const type = resp.headers.get('content-type') || 'application/octet-stream';
+    const buffer = await resp.arrayBuffer();
+    await this.putBuffer(cacheKey, buffer, type);
+    return { buffer, type };
   }
 
   async cacheDriveFile(fileId: string): Promise<string> {
-    await this.downloadDriveBlob(fileId);
+    await this.downloadDriveBuffer(fileId);
     return 'cached';
   }
 

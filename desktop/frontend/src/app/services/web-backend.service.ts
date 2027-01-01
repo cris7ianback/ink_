@@ -23,6 +23,7 @@ const KEY_GDRIVE_TOKEN = 'ink_web_gdrive_token';
 
 const DESKTOP_CLIENT_ID = '276262269814-vegk01gt2kj7njrhci76rbgpi7gh8595.apps.googleusercontent.com';
 const DEFAULT_WEB_CLIENT_ID = '276262269814-tpg7jnt2crg984sd0c0nj61jmgaf78p7.apps.googleusercontent.com';
+const SOURCE_PROXY_URL = 'https://fulpzrwmgszryheihmdf.supabase.co/functions/v1/ink-source-proxy';
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp']);
 
 function isImageName(name: string): boolean {
@@ -439,6 +440,34 @@ export class WebBackendService {
       return this.getMangaDexChapters(item.pathOrId);
     }
 
+    if (item.sourceId.startsWith('web_')) {
+      const s = await this.getSettings();
+      const cs = (s.customSources ?? []).find((c) => `web_${c.id}` === item.sourceId);
+      if (!cs) return [];
+      const params = new URLSearchParams({
+        action: 'chapters',
+        baseUrl: cs.baseUrl,
+        path: item.pathOrId,
+      });
+      const resp = await fetch(`${SOURCE_PROXY_URL}?${params.toString()}`);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      return (data.chapters ?? []).map((c: any, idx: number) => ({
+        id: String(c.id),
+        mangaId: item.id,
+        title: String(c.title || `Capítulo ${idx + 1}`),
+        number: Number(c.number ?? idx + 1),
+        volume: '',
+        language: 'es',
+        sourceType: 'custom',
+        sourceId: item.sourceId,
+        pathOrId: String(c.id),
+        format: 'remote',
+        pageCount: 0,
+        isOffline: false,
+      }));
+    }
+
     return [];
   }
 
@@ -589,18 +618,28 @@ export class WebBackendService {
     }
 
     if (chapter.sourceId === 'mangadex') {
-      const resp = await fetch(`https://api.mangadex.org/at-home/server/${encodeURIComponent(chapter.pathOrId)}`);
-      if (!resp.ok) throw new Error(`MangaDex HTTP ${resp.status}`);
-      const data = await resp.json();
-      const base = data.baseUrl as string;
-      const hash = data.chapter.hash as string;
-      const files = (data.chapter.data as string[]) ?? [];
-      return files.map((f, i) => ({
-        index: i,
-        url: `${base}/data/${hash}/${f}`,
-        format: 'image',
-        name: f,
-      }));
+      this.emitReaderProgress('Cargando páginas de MangaDex...', 30);
+      const params = new URLSearchParams({ action: 'mangadex-pages', chapterId: chapter.pathOrId });
+      const resp = await fetch(`${SOURCE_PROXY_URL}?${params.toString()}`);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `MangaDex HTTP ${resp.status}`);
+      return (data.pages ?? []) as Page[];
+    }
+
+    if (chapter.sourceId.startsWith('web_')) {
+      this.emitReaderProgress('Cargando páginas de la fuente web...', 30);
+      const s = await this.getSettings();
+      const cs = (s.customSources ?? []).find((c) => `web_${c.id}` === chapter.sourceId);
+      if (!cs) throw new Error('Fuente web no encontrada');
+      const params = new URLSearchParams({
+        action: 'pages',
+        baseUrl: cs.baseUrl,
+        path: chapter.pathOrId,
+      });
+      const resp = await fetch(`${SOURCE_PROXY_URL}?${params.toString()}`);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `Fuente web HTTP ${resp.status}`);
+      return (data.pages ?? []) as Page[];
     }
 
     return [];
@@ -772,82 +811,81 @@ export class WebBackendService {
   }
 
   async searchSource(sourceId: string, query: string, page = 1): Promise<MangaSearchResult[]> {
-    if (sourceId !== 'mangadex') {
-      throw new Error(
-        'Las fuentes web externas / OPDS sin CORS solo se pueden consultar desde la app de Windows o Android (el navegador bloquea peticiones directas a sitios externos).',
-      );
-    }
-    const params = new URLSearchParams({
-      limit: '24',
-      offset: String((Math.max(1, page) - 1) * 24),
-    });
-    params.append('includes[]', 'cover_art');
-    params.append('includes[]', 'author');
-    params.append('contentRating[]', 'safe');
-    params.append('contentRating[]', 'suggestive');
-    if (query.trim()) {
-      params.set('title', query.trim());
-      params.set('order[relevance]', 'desc');
-    } else {
-      params.set('order[followedCount]', 'desc');
-    }
-    let resp: Response;
-    try {
-      resp = await fetch(`https://api.mangadex.org/manga?${params.toString()}`);
-    } catch {
-      throw new Error('Tu proveedor de internet bloquea api.mangadex.org (prueba cambiar DNS a 1.1.1.1 o usar Google Drive)');
-    }
-    if (!resp.ok) throw new Error(`MangaDex HTTP ${resp.status}`);
-    const payload = await resp.json();
-    return (payload.data ?? []).map((d: any) => {
-      const titles = d.attributes?.title ?? {};
-      const title = titles.es || titles['es-la'] || titles.en || Object.values(titles)[0] || 'Sin título';
-      const descs = d.attributes?.description ?? {};
-      const description = descs.es || descs.en || '';
-      const coverRel = (d.relationships ?? []).find((r: any) => r.type === 'cover_art');
-      const authorRel = (d.relationships ?? []).find((r: any) => r.type === 'author');
-      const coverUrl = coverRel?.attributes?.fileName
-        ? `https://uploads.mangadex.org/covers/${d.id}/${coverRel.attributes.fileName}.256.jpg`
-        : '';
-      return {
-        id: d.id,
+    if (sourceId === 'mangadex') {
+      const params = new URLSearchParams({
+        action: 'mangadex-search',
+        q: query.trim(),
+        page: String(page),
+      });
+      const resp = await fetch(`${SOURCE_PROXY_URL}?${params.toString()}`);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `MangaDex HTTP ${resp.status}`);
+      return (data.items ?? []).map((d: any) => ({
+        id: String(d.id),
         sourceId: 'mangadex',
         sourceType: 'mangadex',
-        title,
-        description,
-        coverUrl,
-        author: authorRel?.attributes?.name ?? '',
-        status: d.attributes?.status ?? '',
+        title: String(d.title || 'Sin título'),
+        description: String(d.description || ''),
+        coverUrl: String(d.coverUrl || ''),
+        author: String(d.author || ''),
+        status: String(d.status || ''),
         tags: [],
-      } as MangaSearchResult;
-    });
+      }));
+    }
+
+    if (sourceId.startsWith('web_')) {
+      const s = await this.getSettings();
+      const cs = (s.customSources ?? []).find((c) => `web_${c.id}` === sourceId);
+      if (!cs) throw new Error('Fuente web no encontrada');
+      const params = new URLSearchParams({
+        action: 'search',
+        baseUrl: cs.baseUrl,
+        q: query.trim(),
+      });
+      const resp = await fetch(`${SOURCE_PROXY_URL}?${params.toString()}`);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.error || `Error buscando en ${cs.name} (${resp.status})`);
+      return (data.items ?? []).map((d: any) => ({
+        id: String(d.id),
+        sourceId,
+        sourceType: 'custom',
+        title: String(d.title || 'Sin título'),
+        description: String(d.description || ''),
+        coverUrl: String(d.coverUrl || ''),
+        author: String(d.author || ''),
+        status: '',
+        tags: [],
+      }));
+    }
+
+    throw new Error('Servidores OPDS locales solo se consultan desde la app de Windows o Android.');
   }
 
   private async getMangaDexChapters(mangaId: string): Promise<Chapter[]> {
     const settings = await this.getSettings();
-    const params = new URLSearchParams({ limit: '100', 'order[chapter]': 'asc' });
-    for (const l of settings.mangadexLanguages ?? ['es', 'es-la', 'en']) {
-      params.append('translatedLanguage[]', l);
-    }
-    const resp = await fetch(`https://api.mangadex.org/manga/${encodeURIComponent(mangaId)}/feed?${params.toString()}`);
-    if (!resp.ok) throw new Error(`MangaDex HTTP ${resp.status}`);
-    const payload = await resp.json();
-    return (payload.data ?? [])
-      .filter((d: any) => !d.attributes?.externalUrl && (d.attributes?.pages ?? 0) > 0)
-      .map((d: any) => ({
-        id: d.id,
-        mangaId,
-        title: d.attributes?.chapter ? `Cap. ${d.attributes.chapter}${d.attributes.title ? ' — ' + d.attributes.title : ''}` : d.attributes?.title || 'Capítulo',
-        number: Number(d.attributes?.chapter ?? 0),
-        volume: d.attributes?.volume ?? '',
-        language: d.attributes?.translatedLanguage ?? '',
-        sourceType: 'mangadex',
-        sourceId: 'mangadex',
-        pathOrId: d.id,
-        format: 'remote',
-        pageCount: d.attributes?.pages ?? 0,
-        isOffline: false,
-      }));
+    const langs = (settings.mangadexLanguages ?? ['es', 'es-la', 'en']).join(',');
+    const params = new URLSearchParams({
+      action: 'mangadex-chapters',
+      mangaId,
+      langs,
+    });
+    const resp = await fetch(`${SOURCE_PROXY_URL}?${params.toString()}`);
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(data.error || `MangaDex HTTP ${resp.status}`);
+    return (data.chapters ?? []).map((c: any) => ({
+      id: String(c.id),
+      mangaId,
+      title: String(c.title || 'Capítulo'),
+      number: Number(c.number ?? 0),
+      volume: String(c.volume ?? ''),
+      language: String(c.language ?? ''),
+      sourceType: 'mangadex',
+      sourceId: 'mangadex',
+      pathOrId: String(c.id),
+      format: 'remote',
+      pageCount: Number(c.pageCount ?? 0),
+      isOffline: false,
+    }));
   }
 
   async fetchAniListCover(title: string): Promise<string> {

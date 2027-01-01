@@ -711,6 +711,8 @@ fun InkApp() {
 
         val currentReader = activeReader
         if (currentReader != null) {
+            val chIdx = chapters.indexOfFirst { it.id == currentReader.second.id }
+            val nextCh = if (chIdx >= 0 && chIdx < chapters.lastIndex) chapters[chIdx + 1] else null
             ReaderScreen(
                 manga = currentReader.first,
                 chapter = currentReader.second,
@@ -719,6 +721,8 @@ fun InkApp() {
                 initialMode = defaultMode,
                 loading = readerLoading,
                 error = readerError,
+                nextChapterTitle = nextCh?.title,
+                onNextChapter = nextCh?.let { target -> { openChapter(currentReader.first, target) } },
                 onSaveProgress = { pageIdx, total, mode ->
                     scope.launch {
                         val now = System.currentTimeMillis()

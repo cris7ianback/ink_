@@ -20,6 +20,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -65,6 +66,8 @@ fun ReaderScreen(
     initialMode: ReadingMode,
     loading: Boolean,
     error: String?,
+    nextChapterTitle: String? = null,
+    onNextChapter: (() -> Unit)? = null,
     onSaveProgress: (pageIndex: Int, totalPages: Int, mode: ReadingMode) -> Unit,
     onBack: () -> Unit
 ) {
@@ -157,6 +160,42 @@ fun ReaderScreen(
                             contentScale = ContentScale.FillWidth,
                             modifier = Modifier.fillMaxWidth()
                         )
+                    }
+                    item {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp, vertical = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                "✓ Fin de ${chapter.title}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFF22C55E)
+                            )
+                            if (nextChapterTitle != null && onNextChapter != null) {
+                                Button(
+                                    onClick = {
+                                        onSaveProgress((pages.size - 1).coerceAtLeast(0), pages.size, mode)
+                                        onNextChapter()
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Siguiente: $nextChapterTitle →", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        onSaveProgress((pages.size - 1).coerceAtLeast(0), pages.size, mode)
+                                        onBack()
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("✓ Finalizado · Volver")
+                                }
+                            }
+                        }
                     }
                 }
             }

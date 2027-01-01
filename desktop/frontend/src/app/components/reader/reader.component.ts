@@ -148,6 +148,19 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdf.worker.min.mjs';
                 decoding="async"
                 [attr.data-page-index]="p.index" />
             }
+            <div class="chapter-end-card" (click)="$event.stopPropagation()">
+              <p class="chapter-end-sub">✓ Fin de {{ chapter.title }}</p>
+              @if (hasNextChapter()) {
+                <button class="btn btn-primary chapter-end-btn" (click)="goAdjacentChapter(1)">
+                  Siguiente: {{ nextChapterTitle() }} →
+                </button>
+              } @else {
+                <p class="chapter-end-done">¡Has finalizado {{ manga.title }}!</p>
+                <button class="btn btn-primary chapter-end-btn" (click)="closeReader()">
+                  ← Volver a la biblioteca
+                </button>
+              }
+            </div>
           </div>
         } @else {
           <div class="paged-stage">
@@ -161,6 +174,19 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdf.worker.min.mjs';
                 [class.original]="zoomMode() === 'original'"
                 [style.transform]="zoomScale() !== 1 ? 'scale(' + zoomScale() + ')' : null"
                 decoding="async" />
+            }
+            @if (pages().length > 0 && currentPageIndex() >= pages().length - 1) {
+              <div class="paged-next-bar" (click)="$event.stopPropagation()">
+                @if (hasNextChapter()) {
+                  <button class="btn btn-primary" (click)="goAdjacentChapter(1)">
+                    Siguiente: {{ nextChapterTitle() }} →
+                  </button>
+                } @else {
+                  <button class="btn btn-primary" (click)="closeReader()">
+                    ✓ Finalizado · Volver
+                  </button>
+                }
+              </div>
             }
           </div>
         }
@@ -462,9 +488,56 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdf.worker.min.mjs';
       min-height: 100%;
       width: 100%;
       display: flex;
+      flex-direction: column;
       align-items: center;
       justify-content: center;
       padding: 16px;
+      gap: 14px;
+    }
+
+    .chapter-end-card {
+      width: 100%;
+      max-width: 440px;
+      margin: 28px auto calc(96px + env(safe-area-inset-bottom));
+      padding: 24px 20px;
+      border-radius: 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      text-align: center;
+    }
+
+    .chapter-end-sub {
+      font-size: 13px;
+      color: var(--success);
+      font-weight: 600;
+    }
+
+    .chapter-end-done {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .chapter-end-btn {
+      width: 100%;
+      padding: 12px 16px;
+      font-size: 14px;
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .paged-next-bar {
+      position: fixed;
+      bottom: calc(74px + env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 55;
+      max-width: calc(100vw - 32px);
     }
 
     .page-img {
@@ -861,6 +934,11 @@ export class ReaderComponent implements OnChanges, OnDestroy {
   hasNextChapter(): boolean {
     const idx = this.chapterIndex();
     return idx >= 0 && idx < this.chapters.length - 1;
+  }
+
+  nextChapterTitle(): string {
+    const idx = this.chapterIndex();
+    return idx >= 0 && idx < this.chapters.length - 1 ? this.chapters[idx + 1].title : '';
   }
 
   goAdjacentChapter(delta: number): void {

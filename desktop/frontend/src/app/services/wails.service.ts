@@ -104,23 +104,25 @@ export class WailsService {
   }
 
   addOPDSFeed(name: string, url: string, username: string, password: string): Promise<SourceInfo[]> {
-    if (!this.isDesktop) return this.web.listSources();
-    return this.call<SourceInfo[]>('AddOPDSFeed', name, url, username, password);
+    return this.isDesktop
+      ? this.call<SourceInfo[]>('AddOPDSFeed', name, url, username, password)
+      : this.web.addOPDSFeed(name, url, username, password);
   }
 
   removeOPDSFeed(feedId: string): Promise<SourceInfo[]> {
-    if (!this.isDesktop) return this.web.listSources();
-    return this.call<SourceInfo[]>('RemoveOPDSFeed', feedId);
+    return this.isDesktop ? this.call<SourceInfo[]>('RemoveOPDSFeed', feedId) : this.web.removeOPDSFeed(feedId);
   }
 
   addCustomSource(name: string, baseUrl: string): Promise<SourceInfo[]> {
-    if (!this.isDesktop) return this.web.listSources();
-    return this.call<SourceInfo[]>('AddCustomSource', name, baseUrl);
+    return this.isDesktop
+      ? this.call<SourceInfo[]>('AddCustomSource', name, baseUrl)
+      : this.web.addCustomSource(name, baseUrl);
   }
 
   removeCustomSource(sourceId: string): Promise<SourceInfo[]> {
-    if (!this.isDesktop) return this.web.listSources();
-    return this.call<SourceInfo[]>('RemoveCustomSource', sourceId);
+    return this.isDesktop
+      ? this.call<SourceInfo[]>('RemoveCustomSource', sourceId)
+      : this.web.removeCustomSource(sourceId);
   }
 
   openExternalURL(url: string): Promise<void> {

@@ -481,18 +481,20 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
               </label>
             </section>
 
-            <section class="settings-card">
-              <h3>Google Drive OAuth</h3>
-              <p class="card-desc">Usa un Client ID de tipo Desktop App desde Google Cloud Console (Drive API v3).</p>
-              <label class="field">
-                <span>Client ID</span>
-                <input class="input" [(ngModel)]="settingsForm.gdriveClientId" placeholder="xxxx.apps.googleusercontent.com" />
-              </label>
-              <label class="field">
-                <span>Client Secret (opcional)</span>
-                <input class="input" type="password" [(ngModel)]="settingsForm.gdriveClientSecret" placeholder="Opcional para PKCE" />
-              </label>
-            </section>
+            @if (wails.isDesktop) {
+              <section class="settings-card">
+                <h3>Google Drive OAuth</h3>
+                <p class="card-desc">Opcional: solo si quieres usar tu propio Client ID de Google Cloud Console.</p>
+                <label class="field">
+                  <span>Client ID</span>
+                  <input class="input" [(ngModel)]="settingsForm.gdriveClientId" placeholder="xxxx.apps.googleusercontent.com" />
+                </label>
+                <label class="field">
+                  <span>Client Secret (opcional)</span>
+                  <input class="input" type="password" [(ngModel)]="settingsForm.gdriveClientSecret" placeholder="Opcional para PKCE" />
+                </label>
+              </section>
+            }
 
             <section class="settings-card">
               <h3>Fuentes web personalizadas</h3>

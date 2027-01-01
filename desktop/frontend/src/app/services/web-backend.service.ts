@@ -455,8 +455,15 @@ export class WebBackendService {
     for (const e of entries) {
       if (e.format === 'image') {
         imgCount++;
-      } else if (e.format === 'cbz' || e.format === 'zip' || e.format === 'pdf') {
-        const clean = e.name.replace(/\.(cbz|zip|pdf)$/i, '');
+      } else if (
+        e.format === 'cbz' ||
+        e.format === 'zip' ||
+        e.format === 'pdf' ||
+        e.format === 'epub' ||
+        e.format === 'cbr' ||
+        e.format === 'rar'
+      ) {
+        const clean = e.name.replace(/\.(cbz|zip|pdf|epub|cbr|rar)$/i, '');
         const label = prefix ? `${prefix} / ${clean}` : clean;
         chapters.push({
           id: e.id,
@@ -480,7 +487,14 @@ export class WebBackendService {
     if (subfolders.length > 0 && depth < 2) {
       const sample = await this.listDriveFolder(subfolders[0].id).catch(() => []);
       const hasNested = sample.some(
-        (s) => s.isFolder || s.format === 'cbz' || s.format === 'zip' || s.format === 'pdf',
+        (s) =>
+          s.isFolder ||
+          s.format === 'cbz' ||
+          s.format === 'zip' ||
+          s.format === 'pdf' ||
+          s.format === 'epub' ||
+          s.format === 'cbr' ||
+          s.format === 'rar',
       );
       if (!hasNested) {
         for (const sf of subfolders) {
@@ -592,7 +606,12 @@ export class WebBackendService {
   }
 
   private async extractPagesFromBuffer(buffer: ArrayBuffer, format: string, mimeType = ''): Promise<Page[]> {
-    if (format === 'pdf') {
+    const bytes = new Uint8Array(buffer);
+    const isPdfMagic = bytes.length >= 4 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
+    const isZipMagic = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+    const isRarMagic = bytes.length >= 4 && bytes[0] === 0x52 && bytes[1] === 0x61 && bytes[2] === 0x72 && bytes[3] === 0x21;
+
+    if (format === 'pdf' || isPdfMagic) {
       const pdfBlob = new Blob([buffer], { type: mimeType || 'application/pdf' });
       return [{ index: 0, url: URL.createObjectURL(pdfBlob), format: 'pdf', name: 'Documento.pdf' }];
     }
@@ -600,17 +619,31 @@ export class WebBackendService {
       const imgBlob = new Blob([buffer], { type: mimeType || 'image/jpeg' });
       return [{ index: 0, url: URL.createObjectURL(imgBlob), format: 'image', name: 'Página 1' }];
     }
+    if (isRarMagic) {
+      throw new Error(
+        'Este archivo es formato RAR (.cbr/.rar). El navegador solo soporta .cbz, .zip, .epub, .pdf o imágenes — conviértelo a .cbz para leerlo aquí.',
+      );
+    }
+    if (!isZipMagic && (format === 'cbr' || format === 'rar')) {
+      throw new Error(
+        'Formato comprimido no soportado en el navegador (.cbr/.rar). Conviértelo a .cbz o .pdf para leerlo.',
+      );
+    }
     // Load directly from Uint8Array (zero FileReader / Blob I/O -> immune to iOS Safari NotReadableError)
-    const zip = await JSZip.loadAsync(new Uint8Array(buffer));
+    // Works for .cbz, .zip, .epub, and ZIP-backed .cbr files!
+    const zip = await JSZip.loadAsync(bytes);
     const names = Object.keys(zip.files)
       .filter((k) => !zip.files[k].dir && !k.includes('__MACOSX') && isImageName(k))
       .sort(naturalCompare);
+    if (names.length === 0) {
+      throw new Error('No se encontraron imágenes legibles dentro de este archivo.');
+    }
     const pages: Page[] = [];
     for (let i = 0; i < names.length; i++) {
       const ext = names[i].split('.').pop()?.toLowerCase() ?? 'jpg';
       const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : ext === 'gif' ? 'image/gif' : 'image/jpeg';
-      const bytes = await zip.files[names[i]].async('uint8array');
-      const imgBlob = new Blob([bytes], { type: mime });
+      const imgBytes = await zip.files[names[i]].async('uint8array');
+      const imgBlob = new Blob([imgBytes], { type: mime });
       pages.push({
         index: i,
         url: URL.createObjectURL(imgBlob),
@@ -666,10 +699,11 @@ export class WebBackendService {
     return latest;
   }
 
-  // ---------- Sources (MangaDex + AniList Covers) ----------
+  // ---------- Sources (MangaDex + Custom Web + OPDS + AniList Covers) ----------
 
   async listSources(): Promise<SourceInfo[]> {
-    return [
+    const s = await this.getSettings();
+    const list: SourceInfo[] = [
       {
         id: 'mangadex',
         name: 'MangaDex',
@@ -678,10 +712,64 @@ export class WebBackendService {
         baseUrl: 'https://mangadex.org',
       },
     ];
+    for (const cs of s.customSources ?? []) {
+      list.push({
+        id: `web_${cs.id}`,
+        name: cs.name,
+        type: 'custom',
+        description: cs.baseUrl,
+        baseUrl: cs.baseUrl,
+      });
+    }
+    for (const feed of s.opdsFeeds ?? []) {
+      list.push({
+        id: `opds_${feed.id}`,
+        name: feed.name,
+        type: 'opds',
+        description: feed.url,
+        baseUrl: feed.url,
+      });
+    }
+    return list;
+  }
+
+  async addCustomSource(name: string, baseUrl: string): Promise<SourceInfo[]> {
+    const s = await this.getSettings();
+    const cleanUrl = baseUrl.trim().replace(/\/+$/, '');
+    const id = `${Date.now()}`;
+    s.customSources = [...(s.customSources ?? []), { id, name: name.trim(), baseUrl: cleanUrl }];
+    await this.saveSettings(s);
+    return this.listSources();
+  }
+
+  async removeCustomSource(sourceId: string): Promise<SourceInfo[]> {
+    const s = await this.getSettings();
+    s.customSources = (s.customSources ?? []).filter((c) => c.id !== sourceId && `web_${c.id}` !== sourceId);
+    await this.saveSettings(s);
+    return this.listSources();
+  }
+
+  async addOPDSFeed(name: string, url: string, username: string, password: string): Promise<SourceInfo[]> {
+    const s = await this.getSettings();
+    const id = `${Date.now()}`;
+    s.opdsFeeds = [...(s.opdsFeeds ?? []), { id, name: name.trim(), url: url.trim(), username, password }];
+    await this.saveSettings(s);
+    return this.listSources();
+  }
+
+  async removeOPDSFeed(feedId: string): Promise<SourceInfo[]> {
+    const s = await this.getSettings();
+    s.opdsFeeds = (s.opdsFeeds ?? []).filter((f) => f.id !== feedId && `opds_${f.id}` !== feedId);
+    await this.saveSettings(s);
+    return this.listSources();
   }
 
   async searchSource(sourceId: string, query: string, page = 1): Promise<MangaSearchResult[]> {
-    if (sourceId !== 'mangadex') return [];
+    if (sourceId !== 'mangadex') {
+      throw new Error(
+        'Las fuentes web externas / OPDS sin CORS solo se pueden consultar desde la app de Windows o Android (el navegador bloquea peticiones directas a sitios externos).',
+      );
+    }
     const params = new URLSearchParams({
       limit: '24',
       offset: String((Math.max(1, page) - 1) * 24),
@@ -888,6 +976,10 @@ export class WebBackendService {
     const resp = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
+    if (resp.status === 401) {
+      localStorage.removeItem(KEY_GDRIVE_TOKEN);
+      throw new Error('Tu sesión de Google Drive expiró (en web dura 1 hora). Toca "Reconectar Google Drive".');
+    }
     if (!resp.ok) throw new Error(`Google Drive HTTP ${resp.status}`);
     const payload = await resp.json();
     const cachedKeys = new Set(await this.listBlobKeys());
@@ -907,6 +999,9 @@ export class WebBackendService {
       else if (ext === 'cbz' || mime === 'application/x-cbz') format = 'cbz';
       else if (ext === 'zip' || mime === 'application/zip' || mime === 'application/x-zip-compressed') format = 'zip';
       else if (ext === 'pdf' || mime === 'application/pdf') format = 'pdf';
+      else if (ext === 'epub' || mime === 'application/epub+zip') format = 'epub';
+      else if (ext === 'cbr' || mime === 'application/x-cbr' || mime === 'application/vnd.comicbook-rar') format = 'cbr';
+      else if (ext === 'rar' || mime === 'application/x-rar-compressed' || mime === 'application/vnd.rar') format = 'rar';
       else if (isImageName(name) || mime.startsWith('image/')) format = 'image';
 
       if (!isFolder && format === 'other') continue;

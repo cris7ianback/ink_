@@ -24,6 +24,7 @@ const KEY_GDRIVE_TOKEN = 'ink_web_gdrive_token';
 const DESKTOP_CLIENT_ID = '276262269814-vegk01gt2kj7njrhci76rbgpi7gh8595.apps.googleusercontent.com';
 const DEFAULT_WEB_CLIENT_ID = '276262269814-tpg7jnt2crg984sd0c0nj61jmgaf78p7.apps.googleusercontent.com';
 const SOURCE_PROXY_URL = 'https://fulpzrwmgszryheihmdf.supabase.co/functions/v1/ink-source-proxy';
+const GDRIVE_AUTH_URL = 'https://fulpzrwmgszryheihmdf.supabase.co/functions/v1/ink-gdrive-auth';
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp']);
 
 function isImageName(name: string): boolean {
@@ -39,9 +40,43 @@ function naturalCompare(a: string, b: string): number {
 export class WebBackendService {
   private dbPromise: Promise<IDBDatabase> | null = null;
   private driveChapterCache = new Map<string, Chapter[]>();
+  private authReady: Promise<void>;
 
   constructor() {
     this.captureOAuthHashToken();
+    this.authReady = this.captureOAuthCode();
+  }
+
+  private async captureOAuthCode(): Promise<void> {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const code = params.get('code');
+      if (!code) return;
+      const redirectUri = new URL('./', document.baseURI).href;
+      // Clean ?code= from URL immediately so reload doesn't re-submit it
+      history.replaceState(null, '', window.location.pathname + window.location.hash);
+
+      const resp = await fetch(GDRIVE_AUTH_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'exchange', code, redirectUri }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data.access_token) {
+        const prev = this.loadStoredDriveToken();
+        const expiresIn = Number(data.expires_in ?? 3600);
+        localStorage.setItem(
+          KEY_GDRIVE_TOKEN,
+          JSON.stringify({
+            accessToken: data.access_token,
+            refreshToken: data.refresh_token || prev?.refreshToken || '',
+            expiresAt: Date.now() + Math.max(60, expiresIn - 60) * 1000,
+          }),
+        );
+      }
+    } catch {
+      // ignore
+    }
   }
 
   private captureOAuthHashToken(): void {
@@ -178,6 +213,7 @@ export class WebBackendService {
   // ---------- Settings ----------
 
   async getSettings(): Promise<AppSettings> {
+    await this.authReady;
     const def: AppSettings = {
       theme: 'dark',
       defaultReadingMode: 'webtoon',
@@ -908,22 +944,60 @@ export class WebBackendService {
     }
   }
 
-  // ---------- Google Drive (Browser / iOS Safari) ----------
+  // ---------- Google Drive (Browser / iOS Safari with permanent refresh_token) ----------
 
-  private getDriveToken(): string {
+  private loadStoredDriveToken(): { accessToken: string; refreshToken?: string; expiresAt: number } | null {
     try {
       const raw = localStorage.getItem(KEY_GDRIVE_TOKEN);
-      if (!raw) return '';
-      const parsed = JSON.parse(raw) as { accessToken: string; expiresAt: number };
-      if (!parsed.accessToken || Date.now() >= parsed.expiresAt) return '';
-      return parsed.accessToken;
+      if (!raw) return null;
+      return JSON.parse(raw) as { accessToken: string; refreshToken?: string; expiresAt: number };
+    } catch {
+      return null;
+    }
+  }
+
+  private async ensureDriveToken(forceRefresh = false): Promise<string> {
+    await this.authReady;
+    const stored = this.loadStoredDriveToken();
+    if (!stored) return '';
+    if (!forceRefresh && stored.accessToken && Date.now() < stored.expiresAt) {
+      return stored.accessToken;
+    }
+    if (!stored.refreshToken) {
+      return '';
+    }
+    try {
+      const resp = await fetch(GDRIVE_AUTH_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'refresh', refreshToken: stored.refreshToken }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data.access_token) {
+        if (resp.status === 400 || resp.status === 401) {
+          localStorage.removeItem(KEY_GDRIVE_TOKEN);
+        }
+        return '';
+      }
+      const expiresIn = Number(data.expires_in ?? 3600);
+      localStorage.setItem(
+        KEY_GDRIVE_TOKEN,
+        JSON.stringify({
+          accessToken: data.access_token,
+          refreshToken: data.refresh_token || stored.refreshToken,
+          expiresAt: Date.now() + Math.max(60, expiresIn - 60) * 1000,
+        }),
+      );
+      return data.access_token as string;
     } catch {
       return '';
     }
   }
 
   isDriveConnected(): boolean {
-    return !!this.getDriveToken();
+    const stored = this.loadStoredDriveToken();
+    if (!stored) return false;
+    return !!(stored.refreshToken || (stored.accessToken && Date.now() < stored.expiresAt));
   }
 
   async connectGoogleDrive(): Promise<void> {
@@ -936,7 +1010,9 @@ export class WebBackendService {
     const params = new URLSearchParams({
       client_id: clientId,
       redirect_uri: redirectUri,
-      response_type: 'token',
+      response_type: 'code',
+      access_type: 'offline',
+      include_granted_scopes: 'true',
       scope: 'https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file',
       prompt: 'consent',
     });
@@ -944,7 +1020,7 @@ export class WebBackendService {
   }
 
   async openGoogleDrivePicker(): Promise<DriveEntry[]> {
-    const token = this.getDriveToken();
+    const token = await this.ensureDriveToken();
     if (!token) {
       await this.connectGoogleDrive();
       return [];
@@ -1007,7 +1083,7 @@ export class WebBackendService {
   }
 
   async listDriveFolder(folderId: string): Promise<DriveEntry[]> {
-    const token = this.getDriveToken();
+    let token = await this.ensureDriveToken();
     if (!token) throw new Error('Conecta tu Google Drive primero');
     const fid = folderId || 'root';
     const params = new URLSearchParams({
@@ -1018,12 +1094,20 @@ export class WebBackendService {
       supportsAllDrives: 'true',
       includeItemsFromAllDrives: 'true',
     });
-    const resp = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+    let resp = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (resp.status === 401) {
+      token = await this.ensureDriveToken(true);
+      if (token) {
+        resp = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      }
+    }
+    if (resp.status === 401) {
       localStorage.removeItem(KEY_GDRIVE_TOKEN);
-      throw new Error('Tu sesión de Google Drive expiró (en web dura 1 hora). Toca "Reconectar Google Drive".');
+      throw new Error('Tu sesión de Google Drive expiró. Toca "Reconectar Google Drive".');
     }
     if (!resp.ok) throw new Error(`Google Drive HTTP ${resp.status}`);
     const payload = await resp.json();
@@ -1083,12 +1167,20 @@ export class WebBackendService {
         return existing;
       }
     }
-    const token = this.getDriveToken();
+    let token = await this.ensureDriveToken();
     if (!token) throw new Error('Sesión de Google Drive expirada. Vuelve a conectar Google Drive.');
     this.emitReaderProgress('Conectando con Google Drive...', 8);
-    const resp = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
+    let resp = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
       headers: { Authorization: `Bearer ${token}` },
     });
+    if (resp.status === 401) {
+      token = await this.ensureDriveToken(true);
+      if (token) {
+        resp = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+      }
+    }
     if (resp.status === 401) {
       localStorage.removeItem(KEY_GDRIVE_TOKEN);
       throw new Error('Sesión de Google Drive expirada. Vuelve a conectar Google Drive.');
@@ -1160,7 +1252,7 @@ export class WebBackendService {
   }
 
   async readDriveSyncJSON(): Promise<string> {
-    const token = this.getDriveToken();
+    const token = await this.ensureDriveToken();
     if (!token) return '';
     const fileId = await this.findDriveSyncFileId(token);
     if (!fileId) return '';
@@ -1172,7 +1264,7 @@ export class WebBackendService {
   }
 
   async writeDriveSyncJSON(payload: string): Promise<void> {
-    const token = this.getDriveToken();
+    const token = await this.ensureDriveToken();
     if (!token) return;
     const fileId = await this.findDriveSyncFileId(token);
     if (fileId) {

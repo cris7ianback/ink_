@@ -51,9 +51,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
 import com.ink.reader.data.model.Chapter
 import com.ink.reader.data.model.LibraryItem
 import com.ink.reader.data.model.PageItem
@@ -86,11 +89,27 @@ fun ReaderScreen(
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentPage)
     val pagerState = rememberPagerState(
         initialPage = currentPage,
         pageCount = { pages.size.coerceAtLeast(1) }
     )
+
+    // Preload next 4 pages in background with Coil for instant 0ms page turns
+    LaunchedEffect(currentPage, pages) {
+        if (pages.isNotEmpty()) {
+            val loader = context.imageLoader
+            val end = (currentPage + 4).coerceAtMost(pages.lastIndex)
+            for (i in (currentPage + 1)..end) {
+                loader.enqueue(
+                    ImageRequest.Builder(context)
+                        .data(pages[i].uriOrUrl)
+                        .build()
+                )
+            }
+        }
+    }
 
     DisposableEffect(chapter.id, pages.size) {
         onDispose {

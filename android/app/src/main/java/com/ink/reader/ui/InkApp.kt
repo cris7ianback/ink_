@@ -102,6 +102,7 @@ import com.ink.reader.data.model.PrefetchStatus
 import com.ink.reader.data.model.ReadingMode
 import com.ink.reader.data.model.ReadingProgress
 import com.ink.reader.data.sources.AnzMangaSource
+import com.ink.reader.data.sources.ArchiveComicsSource
 import com.ink.reader.data.sources.CustomWebSource
 import com.ink.reader.data.sources.MangaDexSource
 import com.ink.reader.data.sources.OpdsSource
@@ -156,12 +157,14 @@ fun InkApp() {
 
     val anzmanga = remember { AnzMangaSource() }
     val mangadex = remember { MangaDexSource() }
+    val archiveComics = remember { ArchiveComicsSource(context, localManager) }
     val registry = remember {
         SourceRegistry().apply {
             if (BuildConfig.INCLUDE_PUBLIC_SOURCES) {
                 register(anzmanga)
-                register(mangadex)
             }
+            register(mangadex)
+            register(archiveComics)
             customSources.forEach { register(CustomWebSource(it)) }
         }
     }
@@ -279,7 +282,7 @@ fun InkApp() {
     var readerError by remember { mutableStateOf<String?>(null) }
 
     // Explore state
-    var selectedSourceId by remember { mutableStateOf(if (BuildConfig.INCLUDE_PUBLIC_SOURCES) "anzmanga" else "") }
+    var selectedSourceId by remember { mutableStateOf(if (BuildConfig.INCLUDE_PUBLIC_SOURCES) "anzmanga" else "mangadex") }
     var searchQuery by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<MangaSearchResult>>(emptyList()) }
     var sourceVersion by remember { mutableIntStateOf(0) }
@@ -651,7 +654,16 @@ fun InkApp() {
                     else -> registry.get(chapter.sourceId)?.getPages(chapter.pathOrId).orEmpty()
                 }
             }
-            result.onSuccess { readerPages = it }
+            result.onSuccess {
+                readerPages = it
+                // Turbo prefetch: download the NEXT chapter in background while user reads current one
+                if (chapter.sourceType == "gdrive") {
+                    val idx = chapters.indexOfFirst { c -> c.id == chapter.id }
+                    if (idx >= 0 && idx < chapters.lastIndex) {
+                        enqueueDrivePrefetch(chapters[idx + 1], highPriority = true)
+                    }
+                }
+            }
                 .onFailure { readerError = it.message ?: "Error cargando páginas" }
             readerLoading = false
         }

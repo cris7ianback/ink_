@@ -244,7 +244,9 @@ class LocalLibraryManager(private val context: Context) {
                 val outFile = File(outDir, "${idx.toString().padStart(5, '0')}.$ext")
                 if (!outFile.exists() || outFile.length() == 0L) {
                     zf.getInputStream(entry).use { input ->
-                        FileOutputStream(outFile).use { output -> input.copyTo(output) }
+                        java.io.BufferedOutputStream(FileOutputStream(outFile), 64 * 1024).use { output ->
+                            input.copyTo(output, 64 * 1024)
+                        }
                     }
                 }
                 pages.add(PageItem(idx, Uri.fromFile(outFile).toString(), entry.name))

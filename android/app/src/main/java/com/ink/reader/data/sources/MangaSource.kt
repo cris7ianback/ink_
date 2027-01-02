@@ -176,17 +176,18 @@ class MangaDexSource(
 ) : MangaSource {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val proxyBase = "https://fulpzrwmgszryheihmdf.supabase.co/functions/v1/ink-source-proxy"
 
     override val info = SourceInfo(
         id = "mangadex",
         name = "MangaDex",
         type = "mangadex",
-        description = "API oficial v5 de MangaDex"
+        description = "API oficial v5 de MangaDex (con respaldo anti-bloqueo)"
     )
 
     private fun pickLang(obj: JsonObject?): String {
@@ -198,143 +199,239 @@ class MangaDexSource(
         return obj.values.firstOrNull()?.jsonPrimitive?.content ?: ""
     }
 
-    override suspend fun search(query: String, page: Int): List<MangaSearchResult> = withContext(Dispatchers.IO) {
-        val urlBuilder = "https://api.mangadex.org/manga".toHttpUrlOrNull()!!.newBuilder()
-            .addQueryParameter("limit", "24")
-            .addQueryParameter("offset", ((page - 1).coerceAtLeast(0) * 24).toString())
-            .addQueryParameter("includes[]", "cover_art")
-            .addQueryParameter("includes[]", "author")
-            .addQueryParameter("contentRating[]", "safe")
-            .addQueryParameter("contentRating[]", "suggestive")
-
-        if (query.isNotBlank()) {
-            urlBuilder.addQueryParameter("title", query)
-            urlBuilder.addQueryParameter("order[relevance]", "desc")
-        } else {
-            urlBuilder.addQueryParameter("order[followedCount]", "desc")
-        }
-
-        val req = Request.Builder()
-            .url(urlBuilder.build())
-            .header("User-Agent", "InkMangaReader/0.1")
+    private fun searchViaProxy(query: String, page: Int): List<MangaSearchResult> {
+        val url = proxyBase.toHttpUrlOrNull()!!.newBuilder()
+            .addQueryParameter("action", "mangadex-search")
+            .addQueryParameter("q", query.trim())
+            .addQueryParameter("page", page.toString())
             .build()
-
+        val req = Request.Builder()
+            .url(url)
+            .header("Origin", "https://cris7ianback.github.io")
+            .header("User-Agent", "InkMangaReader/1.1")
+            .build()
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("MangaDex HTTP ${resp.code}")
+            if (!resp.isSuccessful) error("MangaDex proxy HTTP ${resp.code}")
             val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-            val data = root["data"]?.jsonArray ?: return@withContext emptyList()
-
-            data.map { el ->
-                val obj = el.jsonObject
-                val id = obj["id"]?.jsonPrimitive?.content.orEmpty()
-                val attrs = obj["attributes"]?.jsonObject
-                val title = pickLang(attrs?.get("title")?.jsonObject)
-                val desc = pickLang(attrs?.get("description")?.jsonObject)
-                val status = attrs?.get("status")?.jsonPrimitive?.content.orEmpty()
-
-                var coverUrl = ""
-                var author = ""
-                obj["relationships"]?.jsonArray?.forEach { relEl ->
-                    val rel = relEl.jsonObject
-                    val type = rel["type"]?.jsonPrimitive?.content
-                    val relAttrs = rel["attributes"]?.jsonObject
-                    if (type == "cover_art") {
-                        val fileName = relAttrs?.get("fileName")?.jsonPrimitive?.content
-                        if (!fileName.isNullOrBlank()) {
-                            coverUrl = "https://uploads.mangadex.org/covers/$id/$fileName.256.jpg"
-                        }
-                    } else if (type == "author" && author.isBlank()) {
-                        author = relAttrs?.get("name")?.jsonPrimitive?.content.orEmpty()
-                    }
-                }
-
+            val items = root["items"]?.jsonArray ?: return emptyList()
+            return items.map { el ->
+                val o = el.jsonObject
                 MangaSearchResult(
-                    id = id,
+                    id = o["id"]?.jsonPrimitive?.content.orEmpty(),
                     sourceId = info.id,
                     sourceType = "mangadex",
-                    title = title,
-                    description = desc,
-                    coverUrl = coverUrl,
-                    author = author,
-                    status = status
+                    title = o["title"]?.jsonPrimitive?.content.orEmpty(),
+                    description = o["description"]?.jsonPrimitive?.content.orEmpty(),
+                    coverUrl = o["coverUrl"]?.jsonPrimitive?.content.orEmpty(),
+                    author = o["author"]?.jsonPrimitive?.content.orEmpty(),
+                    status = o["status"]?.jsonPrimitive?.content.orEmpty()
+                )
+            }
+        }
+    }
+
+    override suspend fun search(query: String, page: Int): List<MangaSearchResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val urlBuilder = "https://api.mangadex.org/manga".toHttpUrlOrNull()!!.newBuilder()
+                .addQueryParameter("limit", "24")
+                .addQueryParameter("offset", ((page - 1).coerceAtLeast(0) * 24).toString())
+                .addQueryParameter("includes[]", "cover_art")
+                .addQueryParameter("includes[]", "author")
+                .addQueryParameter("contentRating[]", "safe")
+                .addQueryParameter("contentRating[]", "suggestive")
+
+            if (query.isNotBlank()) {
+                urlBuilder.addQueryParameter("title", query)
+                urlBuilder.addQueryParameter("order[relevance]", "desc")
+            } else {
+                urlBuilder.addQueryParameter("order[followedCount]", "desc")
+            }
+
+            val req = Request.Builder()
+                .url(urlBuilder.build())
+                .header("User-Agent", "InkMangaReader/1.1")
+                .build()
+
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("MangaDex HTTP ${resp.code}")
+                val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                val data = root["data"]?.jsonArray ?: return@use emptyList()
+
+                data.map { el ->
+                    val obj = el.jsonObject
+                    val id = obj["id"]?.jsonPrimitive?.content.orEmpty()
+                    val attrs = obj["attributes"]?.jsonObject
+                    val title = pickLang(attrs?.get("title")?.jsonObject)
+                    val desc = pickLang(attrs?.get("description")?.jsonObject)
+                    val status = attrs?.get("status")?.jsonPrimitive?.content.orEmpty()
+
+                    var coverUrl = ""
+                    var author = ""
+                    obj["relationships"]?.jsonArray?.forEach { relEl ->
+                        val rel = relEl.jsonObject
+                        val type = rel["type"]?.jsonPrimitive?.content
+                        val relAttrs = rel["attributes"]?.jsonObject
+                        if (type == "cover_art") {
+                            val fileName = relAttrs?.get("fileName")?.jsonPrimitive?.content
+                            if (!fileName.isNullOrBlank()) {
+                                coverUrl = "https://uploads.mangadex.org/covers/$id/$fileName.256.jpg"
+                            }
+                        } else if (type == "author" && author.isBlank()) {
+                            author = relAttrs?.get("name")?.jsonPrimitive?.content.orEmpty()
+                        }
+                    }
+
+                    MangaSearchResult(
+                        id = id,
+                        sourceId = info.id,
+                        sourceType = "mangadex",
+                        title = title,
+                        description = desc,
+                        coverUrl = coverUrl,
+                        author = author,
+                        status = status
+                    )
+                }
+            }
+        }.getOrElse { searchViaProxy(query, page) }
+    }
+
+    private fun getChaptersViaProxy(mangaId: String): List<Chapter> {
+        val url = proxyBase.toHttpUrlOrNull()!!.newBuilder()
+            .addQueryParameter("action", "mangadex-chapters")
+            .addQueryParameter("mangaId", mangaId)
+            .addQueryParameter("langs", languages.joinToString(","))
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Origin", "https://cris7ianback.github.io")
+            .header("User-Agent", "InkMangaReader/1.1")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("MangaDex proxy HTTP ${resp.code}")
+            val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+            val arr = root["chapters"]?.jsonArray ?: return emptyList()
+            return arr.map { el ->
+                val o = el.jsonObject
+                val id = o["id"]?.jsonPrimitive?.content.orEmpty()
+                Chapter(
+                    id = id,
+                    mangaId = mangaId,
+                    title = o["title"]?.jsonPrimitive?.content.orEmpty(),
+                    number = o["number"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: 0.0,
+                    language = o["language"]?.jsonPrimitive?.content.orEmpty(),
+                    sourceType = "mangadex",
+                    sourceId = info.id,
+                    pathOrId = id,
+                    format = "remote",
+                    pageCount = o["pageCount"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
                 )
             }
         }
     }
 
     override suspend fun getChapters(mangaId: String): List<Chapter> = withContext(Dispatchers.IO) {
-        val urlBuilder = "https://api.mangadex.org/manga/$mangaId/feed".toHttpUrlOrNull()!!.newBuilder()
-            .addQueryParameter("limit", "100")
-            .addQueryParameter("order[chapter]", "asc")
-            .addQueryParameter("contentRating[]", "safe")
-            .addQueryParameter("contentRating[]", "suggestive")
-            .addQueryParameter("contentRating[]", "erotica")
+        runCatching {
+            val urlBuilder = "https://api.mangadex.org/manga/$mangaId/feed".toHttpUrlOrNull()!!.newBuilder()
+                .addQueryParameter("limit", "100")
+                .addQueryParameter("order[chapter]", "asc")
+                .addQueryParameter("contentRating[]", "safe")
+                .addQueryParameter("contentRating[]", "suggestive")
+                .addQueryParameter("contentRating[]", "erotica")
 
-        languages.forEach { urlBuilder.addQueryParameter("translatedLanguage[]", it) }
+            languages.forEach { urlBuilder.addQueryParameter("translatedLanguage[]", it) }
 
-        val req = Request.Builder()
-            .url(urlBuilder.build())
-            .header("User-Agent", "InkMangaReader/0.1")
-            .build()
+            val req = Request.Builder()
+                .url(urlBuilder.build())
+                .header("User-Agent", "InkMangaReader/1.1")
+                .build()
 
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("MangaDex HTTP ${resp.code}")
-            val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-            val data = root["data"]?.jsonArray ?: return@withContext emptyList()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("MangaDex HTTP ${resp.code}")
+                val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                val data = root["data"]?.jsonArray ?: return@use emptyList()
 
-            data.mapNotNull { el ->
-                val obj = el.jsonObject
-                val id = obj["id"]?.jsonPrimitive?.content.orEmpty()
-                val attrs = obj["attributes"]?.jsonObject ?: return@mapNotNull null
-                val external = attrs["externalUrl"]?.jsonPrimitive?.content
-                val pages = attrs["pages"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
-                if (!external.isNullOrBlank() || pages <= 0) return@mapNotNull null
+                data.mapNotNull { el ->
+                    val obj = el.jsonObject
+                    val id = obj["id"]?.jsonPrimitive?.content.orEmpty()
+                    val attrs = obj["attributes"]?.jsonObject ?: return@mapNotNull null
+                    val external = attrs["externalUrl"]?.jsonPrimitive?.content
+                    val pages = attrs["pages"]?.jsonPrimitive?.content?.toIntOrNull() ?: 0
+                    if (!external.isNullOrBlank() || pages <= 0) return@mapNotNull null
 
-                val chNumStr = attrs["chapter"]?.jsonPrimitive?.content.orEmpty()
-                val rawTitle = attrs["title"]?.jsonPrimitive?.content.orEmpty()
-                val lang = attrs["translatedLanguage"]?.jsonPrimitive?.content.orEmpty()
-                val title = when {
-                    rawTitle.isBlank() && chNumStr.isNotBlank() -> "Capítulo $chNumStr"
-                    rawTitle.isBlank() -> "One-shot"
-                    chNumStr.isNotBlank() -> "Cap. $chNumStr — $rawTitle"
-                    else -> rawTitle
+                    val chNumStr = attrs["chapter"]?.jsonPrimitive?.content.orEmpty()
+                    val rawTitle = attrs["title"]?.jsonPrimitive?.content.orEmpty()
+                    val lang = attrs["translatedLanguage"]?.jsonPrimitive?.content.orEmpty()
+                    val title = when {
+                        rawTitle.isBlank() && chNumStr.isNotBlank() -> "Capítulo $chNumStr"
+                        rawTitle.isBlank() -> "One-shot"
+                        chNumStr.isNotBlank() -> "Cap. $chNumStr — $rawTitle"
+                        else -> rawTitle
+                    }
+
+                    Chapter(
+                        id = id,
+                        mangaId = mangaId,
+                        title = title,
+                        number = chNumStr.toDoubleOrNull() ?: 0.0,
+                        language = lang,
+                        sourceType = "mangadex",
+                        sourceId = info.id,
+                        pathOrId = id,
+                        format = "remote",
+                        pageCount = pages
+                    )
                 }
+            }
+        }.getOrElse { getChaptersViaProxy(mangaId) }
+    }
 
-                Chapter(
-                    id = id,
-                    mangaId = mangaId,
-                    title = title,
-                    number = chNumStr.toDoubleOrNull() ?: 0.0,
-                    language = lang,
-                    sourceType = "mangadex",
-                    sourceId = info.id,
-                    pathOrId = id,
-                    format = "remote",
-                    pageCount = pages
+    private fun getPagesViaProxy(chapterId: String): List<PageItem> {
+        val url = proxyBase.toHttpUrlOrNull()!!.newBuilder()
+            .addQueryParameter("action", "mangadex-pages")
+            .addQueryParameter("chapterId", chapterId)
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Origin", "https://cris7ianback.github.io")
+            .header("User-Agent", "InkMangaReader/1.1")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("MangaDex proxy HTTP ${resp.code}")
+            val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+            val arr = root["pages"]?.jsonArray ?: return emptyList()
+            return arr.mapIndexed { idx, el ->
+                val o = el.jsonObject
+                PageItem(
+                    index = idx,
+                    uriOrUrl = o["url"]?.jsonPrimitive?.content.orEmpty(),
+                    name = o["name"]?.jsonPrimitive?.content ?: "Página ${idx + 1}"
                 )
             }
         }
     }
 
     override suspend fun getPages(chapterId: String): List<PageItem> = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url("https://api.mangadex.org/at-home/server/$chapterId")
-            .header("User-Agent", "InkMangaReader/0.1")
-            .build()
+        runCatching {
+            val req = Request.Builder()
+                .url("https://api.mangadex.org/at-home/server/$chapterId")
+                .header("User-Agent", "InkMangaReader/1.1")
+                .build()
 
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("MangaDex At-Home HTTP ${resp.code}")
-            val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-            val baseUrl = root["baseUrl"]?.jsonPrimitive?.content.orEmpty()
-            val ch = root["chapter"]?.jsonObject ?: return@withContext emptyList()
-            val hash = ch["hash"]?.jsonPrimitive?.content.orEmpty()
-            val files = ch["data"]?.jsonArray ?: return@withContext emptyList()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("MangaDex At-Home HTTP ${resp.code}")
+                val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                val baseUrl = root["baseUrl"]?.jsonPrimitive?.content.orEmpty()
+                val ch = root["chapter"]?.jsonObject ?: return@use emptyList()
+                val hash = ch["hash"]?.jsonPrimitive?.content.orEmpty()
+                val files = ch["data"]?.jsonArray ?: return@use emptyList()
 
-            files.mapIndexed { idx, el ->
-                val file = el.jsonPrimitive.content
-                PageItem(idx, "$baseUrl/data/$hash/$file", file)
+                files.mapIndexed { idx, el ->
+                    val file = el.jsonPrimitive.content
+                    PageItem(idx, "$baseUrl/data/$hash/$file", file)
+                }
             }
-        }
+        }.getOrElse { getPagesViaProxy(chapterId) }
     }
 }
 
@@ -660,5 +757,112 @@ class CustomWebSource(private val config: CustomSourceConfig) : MangaSource {
             imgSrcRegex.findAll(html).forEach { add(it.groupValues[1]) }
         }
         urls.mapIndexed { idx, img -> PageItem(idx, img, "Página ${idx + 1}") }
+    }
+}
+
+/**
+ * 100% legal public-domain comics & manga from Internet Archive (Play Store compliant).
+ */
+class ArchiveComicsSource(
+    private val context: Context,
+    private val localManager: LocalLibraryManager
+) : MangaSource {
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .build()
+    private val json = Json { ignoreUnknownKeys = true }
+
+    override val info = SourceInfo(
+        id = "archive_comics",
+        name = "Cómics Libres",
+        type = "archive",
+        description = "Cómics y mangas de dominio público (Internet Archive)"
+    )
+
+    override suspend fun search(query: String, page: Int): List<MangaSearchResult> = withContext(Dispatchers.IO) {
+        val q = if (query.isBlank()) {
+            "collection:comics AND format:CBZ"
+        } else {
+            "collection:comics AND format:CBZ AND title:(${query.trim()})"
+        }
+        val url = "https://archive.org/advancedsearch.php".toHttpUrlOrNull()!!.newBuilder()
+            .addQueryParameter("q", q)
+            .addQueryParameter("fl[]", "identifier")
+            .addQueryParameter("fl[]", "title")
+            .addQueryParameter("fl[]", "creator")
+            .addQueryParameter("sort[]", "downloads desc")
+            .addQueryParameter("rows", "24")
+            .addQueryParameter("page", page.coerceAtLeast(1).toString())
+            .addQueryParameter("output", "json")
+            .build()
+        val req = Request.Builder().url(url).header("User-Agent", "InkMangaReader/1.1").build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Archive HTTP ${resp.code}")
+            val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+            val docs = root["response"]?.jsonObject?.get("docs")?.jsonArray ?: return@withContext emptyList()
+            docs.mapNotNull { el ->
+                val o = el.jsonObject
+                val id = o["identifier"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val title = o["title"]?.jsonPrimitive?.content ?: id
+                val author = runCatching { o["creator"]?.jsonPrimitive?.content.orEmpty() }.getOrDefault("")
+                MangaSearchResult(
+                    id = id,
+                    sourceId = info.id,
+                    sourceType = "archive",
+                    title = title,
+                    coverUrl = "https://archive.org/services/img/$id",
+                    author = author,
+                    status = "FREE"
+                )
+            }
+        }
+    }
+
+    override suspend fun getChapters(mangaId: String): List<Chapter> = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url("https://archive.org/metadata/$mangaId/files")
+            .header("User-Agent", "InkMangaReader/1.1")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("Archive metadata HTTP ${resp.code}")
+            val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+            val files = root["result"]?.jsonArray ?: return@withContext emptyList()
+            files.mapNotNull { el ->
+                val o = el.jsonObject
+                val name = o["name"]?.jsonPrimitive?.content ?: return@mapNotNull null
+                val low = name.lowercase()
+                if (!low.endsWith(".cbz") && !low.endsWith(".zip") && !low.endsWith(".pdf")) return@mapNotNull null
+                val ext = low.substringAfterLast('.')
+                val dlUrl = "https://archive.org/download/$mangaId/${java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20")}"
+                Chapter(
+                    id = dlUrl,
+                    mangaId = "${info.id}_$mangaId",
+                    title = name.substringBeforeLast('.'),
+                    sourceType = "archive",
+                    sourceId = info.id,
+                    pathOrId = dlUrl,
+                    format = ext
+                )
+            }.sortedWith(compareBy(LocalLibraryManager.NaturalComparator) { it.title })
+                .mapIndexed { idx, ch -> ch.copy(number = (idx + 1).toDouble()) }
+        }
+    }
+
+    override suspend fun getPages(chapterId: String): List<PageItem> = withContext(Dispatchers.IO) {
+        val cacheDir = File(context.cacheDir, "archive_cache").apply { mkdirs() }
+        val ext = chapterId.substringAfterLast('.', "cbz").lowercase().take(4)
+        val target = File(cacheDir, "${LocalLibraryManager.stableId("arc", chapterId)}.$ext")
+        if (!target.exists() || target.length() == 0L) {
+            val req = Request.Builder().url(chapterId).header("User-Agent", "InkMangaReader/1.1").build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Archive download HTTP ${resp.code}")
+                val tmp = File(cacheDir, "${target.name}.tmp")
+                FileOutputStream(tmp).use { out -> resp.body?.byteStream()?.copyTo(out, 64 * 1024) }
+                tmp.renameTo(target)
+            }
+        }
+        if (ext == "pdf") localManager.renderPdfPages(target) else localManager.extractZipPages(target)
     }
 }

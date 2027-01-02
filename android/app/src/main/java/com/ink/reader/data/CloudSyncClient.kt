@@ -42,8 +42,8 @@ class CloudSyncClient(context: Context) {
     private val json = Json { ignoreUnknownKeys = true }
 
     companion object {
-        private const val SUPABASE_URL = "https://fulpzrwmgszryheihmdf.supabase.co"
-        private const val SUPABASE_ANON_KEY = "sb_publishable_VudA92HuDoDK1l6iKA805A_7ODO-rOJ"
+        private const val SUPABASE_URL = "https://vbtgedixzoxatxzolhfw.supabase.co"
+        private const val SUPABASE_ANON_KEY = "sb_publishable_lDOytNfGGzmWPF2gUFszQg_Dwxu_CPL"
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     }
 

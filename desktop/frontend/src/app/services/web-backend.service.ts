@@ -23,8 +23,8 @@ const KEY_GDRIVE_TOKEN = 'ink_web_gdrive_token';
 
 const DESKTOP_CLIENT_ID = '276262269814-vegk01gt2kj7njrhci76rbgpi7gh8595.apps.googleusercontent.com';
 const DEFAULT_WEB_CLIENT_ID = '276262269814-tpg7jnt2crg984sd0c0nj61jmgaf78p7.apps.googleusercontent.com';
-const SOURCE_PROXY_URL = 'https://fulpzrwmgszryheihmdf.supabase.co/functions/v1/ink-source-proxy';
-const GDRIVE_AUTH_URL = 'https://fulpzrwmgszryheihmdf.supabase.co/functions/v1/ink-gdrive-auth';
+const SOURCE_PROXY_URL = 'https://vbtgedixzoxatxzolhfw.supabase.co/functions/v1/ink-source-proxy';
+const GDRIVE_AUTH_URL = 'https://vbtgedixzoxatxzolhfw.supabase.co/functions/v1/ink-gdrive-auth';
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'bmp']);
 
 function isImageName(name: string): boolean {

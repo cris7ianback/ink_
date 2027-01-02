@@ -181,7 +181,7 @@ class MangaDexSource(
         .build()
 
     private val json = Json { ignoreUnknownKeys = true }
-    private val proxyBase = "https://fulpzrwmgszryheihmdf.supabase.co/functions/v1/ink-source-proxy"
+    private val proxyBase = "https://vbtgedixzoxatxzolhfw.supabase.co/functions/v1/ink-source-proxy"
 
     override val info = SourceInfo(
         id = "mangadex",

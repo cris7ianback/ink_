@@ -21,8 +21,8 @@ export interface InkAccountSession {
   email: string;
 }
 
-const SUPABASE_URL = 'https://fulpzrwmgszryheihmdf.supabase.co';
-const SUPABASE_ANON_KEY = 'sb_publishable_VudA92HuDoDK1l6iKA805A_7ODO-rOJ';
+const SUPABASE_URL = 'https://vbtgedixzoxatxzolhfw.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_lDOytNfGGzmWPF2gUFszQg_Dwxu_CPL';
 const KEY_SUPABASE_SESSION = 'ink_supabase_session_v1';
 const KEY_LAST_SYNC = 'ink_last_sync_at';
 

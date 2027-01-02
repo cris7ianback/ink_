@@ -32,6 +32,8 @@ class LocalLibraryManager(private val context: Context) {
         return when (name.substringAfterLast('.', "").lowercase()) {
             "cbz" -> "cbz"
             "zip" -> "zip"
+            "epub" -> "epub"
+            "cbr" -> "cbr"
             "pdf" -> "pdf"
             else -> if (isImageName(name)) "image" else ""
         }
@@ -177,13 +179,15 @@ class LocalLibraryManager(private val context: Context) {
         when (format) {
             "folder" -> {
                 val uri = Uri.parse(pathOrUri)
-                val dir = DocumentFile.fromTreeUri(context, uri) ?: return@withContext emptyList()
+                val dir = runCatching { DocumentFile.fromTreeUri(context, uri) }.getOrNull()
+                    ?: runCatching { DocumentFile.fromSingleUri(context, uri) }.getOrNull()
+                    ?: return@withContext emptyList()
                 dir.listFiles()
                     .filter { !it.isDirectory && isImageName(it.name ?: "") }
                     .sortedWith(compareBy(NaturalComparator) { it.name ?: "" })
                     .mapIndexed { idx, f -> PageItem(idx, f.uri.toString(), f.name ?: "p$idx") }
             }
-            "cbz", "zip" -> {
+            "cbz", "zip", "epub", "cbr" -> {
                 val localFile = ensureLocalFile(pathOrUri, ".$format")
                 extractZipPages(localFile)
             }
@@ -211,6 +215,22 @@ class LocalLibraryManager(private val context: Context) {
     }
 
     fun extractZipPages(zipFile: File): List<PageItem> {
+        if (!zipFile.exists() || zipFile.length() < 4L) {
+            error("Archivo vacío o incompleto")
+        }
+        val header = ByteArray(4)
+        zipFile.inputStream().use { it.read(header) }
+        val isRar = header[0] == 'R'.code.toByte() && header[1] == 'a'.code.toByte() &&
+            header[2] == 'r'.code.toByte() && header[3] == '!'.code.toByte()
+        if (isRar) {
+            error("Este archivo está en formato RAR (.cbr). Conviértelo a .cbz o .pdf para leerlo.")
+        }
+        val isPdf = header[0] == '%'.code.toByte() && header[1] == 'P'.code.toByte() &&
+            header[2] == 'D'.code.toByte() && header[3] == 'F'.code.toByte()
+        if (isPdf) {
+            return renderPdfPages(zipFile)
+        }
+
         val outDir = File(context.cacheDir, "pages/${stableId("zip", zipFile.absolutePath)}").apply { mkdirs() }
         val pages = mutableListOf<PageItem>()
 
@@ -230,6 +250,7 @@ class LocalLibraryManager(private val context: Context) {
                 pages.add(PageItem(idx, Uri.fromFile(outFile).toString(), entry.name))
             }
         }
+        if (pages.isEmpty()) error("No se encontraron páginas de imagen dentro de este archivo")
         return pages
     }
 
@@ -243,18 +264,20 @@ class LocalLibraryManager(private val context: Context) {
                     val outFile = File(outDir, "${i.toString().padStart(5, '0')}.jpg")
                     if (!outFile.exists() || outFile.length() == 0L) {
                         renderer.openPage(i).use { page ->
-                            val scale = 2
-                            val bitmap = Bitmap.createBitmap(
-                                page.width * scale,
-                                page.height * scale,
-                                Bitmap.Config.ARGB_8888
-                            )
-                            Canvas(bitmap).drawColor(Color.WHITE)
-                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            FileOutputStream(outFile).use { fos ->
-                                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, fos)
+                            val maxWidth = 1440f
+                            val scale = (maxWidth / page.width.coerceAtLeast(1)).coerceIn(1f, 2f)
+                            val w = (page.width * scale).toInt().coerceAtLeast(1)
+                            val h = (page.height * scale).toInt().coerceAtLeast(1)
+                            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                            try {
+                                Canvas(bitmap).drawColor(Color.WHITE)
+                                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                FileOutputStream(outFile).use { fos ->
+                                    bitmap.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+                                }
+                            } finally {
+                                bitmap.recycle()
                             }
-                            bitmap.recycle()
                         }
                     }
                     pages.add(PageItem(i, Uri.fromFile(outFile).toString(), "Página ${i + 1}"))

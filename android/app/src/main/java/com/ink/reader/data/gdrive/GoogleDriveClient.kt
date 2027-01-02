@@ -134,28 +134,38 @@ class GoogleDriveClient(
             var authCode: String? = null
             var authError: String? = null
 
-            server.accept().use { socket ->
-                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
-                val requestLine = reader.readLine().orEmpty()
-                val queryPart = requestLine.substringAfter(' ', "")
-                    .substringBefore(' ', "")
-                    .substringAfter('?', "")
+            // Loop until /callback arrives (ignore Chrome preconnect sockets & /favicon.ico)
+            var attempts = 0
+            while (authCode == null && authError == null && attempts < 10) {
+                attempts++
+                server.accept().use { socket ->
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                    val requestLine = reader.readLine().orEmpty()
+                    if (requestLine.isBlank()) return@use
+                    val pathAndQuery = requestLine.substringAfter(' ', "").substringBefore(' ', "")
+                    if (!pathAndQuery.startsWith("/callback")) {
+                        val notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        socket.getOutputStream().write(notFound.toByteArray())
+                        socket.getOutputStream().flush()
+                        return@use
+                    }
+                    val queryPart = pathAndQuery.substringAfter('?', "")
+                    queryPart.split('&').forEach { pair ->
+                        val k = pair.substringBefore('=')
+                        val v = URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8")
+                        if (k == "code") authCode = v
+                        if (k == "error") authError = v
+                    }
 
-                queryPart.split('&').forEach { pair ->
-                    val k = pair.substringBefore('=')
-                    val v = URLDecoder.decode(pair.substringAfter('=', ""), "UTF-8")
-                    if (k == "code") authCode = v
-                    if (k == "error") authError = v
+                    val html = if (authError != null) {
+                        "<html><body style='background:#0a0a0a;color:#fff;font-family:sans-serif;text-align:center;padding:48px'><h2>Error OAuth: $authError</h2><p><a href='ink://oauth-done' style='color:#fff'>Volver a Ink</a></p></body></html>"
+                    } else {
+                        "<html><head><meta http-equiv='refresh' content='0;url=ink://oauth-done'/></head><body style='background:#0a0a0a;color:#fff;font-family:sans-serif;text-align:center;padding:48px'><h2>Ink conectado a Google Drive</h2><p><a href='ink://oauth-done' style='color:#fff'>Volver a Ink</a></p></body></html>"
+                    }
+                    val httpResp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Length: ${html.toByteArray().size}\r\nConnection: close\r\n\r\n$html"
+                    socket.getOutputStream().write(httpResp.toByteArray())
+                    socket.getOutputStream().flush()
                 }
-
-                val html = if (authError != null) {
-                    "<html><body style='background:#0a0a0a;color:#fff;font-family:sans-serif;text-align:center;padding:48px'><h2>Error OAuth: $authError</h2><p><a href='ink://oauth-done' style='color:#fff'>Volver a Ink</a></p></body></html>"
-                } else {
-                    "<html><head><meta http-equiv='refresh' content='0;url=ink://oauth-done'/></head><body style='background:#0a0a0a;color:#fff;font-family:sans-serif;text-align:center;padding:48px'><h2>Ink conectado a Google Drive</h2><p><a href='ink://oauth-done' style='color:#fff'>Volver a Ink</a></p></body></html>"
-                }
-                val httpResp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=UTF-8\r\nContent-Length: ${html.toByteArray().size}\r\nConnection: close\r\n\r\n$html"
-                socket.getOutputStream().write(httpResp.toByteArray())
-                socket.getOutputStream().flush()
             }
 
             if (authError != null) error("OAuth error: $authError")
@@ -201,13 +211,13 @@ class GoogleDriveClient(
         }
     }
 
-    private fun ensureAccessToken(): String {
-        if (accessToken.isNotBlank() && (expiresAt == 0L || System.currentTimeMillis() / 1000 < expiresAt)) {
+    private fun ensureAccessToken(forceRefresh: Boolean = false): String {
+        if (!forceRefresh && accessToken.isNotBlank() && (expiresAt == 0L || System.currentTimeMillis() / 1000 < expiresAt)) {
             return accessToken
         }
         if (refreshToken.isBlank()) {
-            if (accessToken.isNotBlank()) return accessToken
-            error("Google Drive no está conectado")
+            if (!forceRefresh && accessToken.isNotBlank()) return accessToken
+            error("Sesión de Google Drive expirada. Vuelve a conectar Google Drive.")
         }
         val form = FormBody.Builder()
             .add("client_id", clientId)
@@ -448,22 +458,34 @@ class GoogleDriveClient(
         target
     }
 
-    suspend fun getPages(fileId: String, format: String): List<PageItem> = withContext(Dispatchers.IO) {
+    suspend fun getPages(
+        fileId: String,
+        format: String,
+        onProgress: ((String, Int) -> Unit)? = null
+    ): List<PageItem> = withContext(Dispatchers.IO) {
         if (format == "folder") {
+            onProgress?.invoke("Listando imágenes de la carpeta...", 10)
             val entries = listFolder(fileId).filter { it.format == "image" }
             return@withContext entries.mapIndexed { idx, e ->
+                val pct = 10 + ((idx + 1) * 90 / entries.size.coerceAtLeast(1))
+                onProgress?.invoke("Descargando página ${idx + 1}/${entries.size}...", pct)
                 val localImg = downloadToOfflineCache(e.id, "image")
                 PageItem(idx, localImg.toURI().toString(), e.name)
             }
         }
         if (format == "image") {
+            onProgress?.invoke("Descargando imagen...", 40)
             val localImg = downloadToOfflineCache(fileId, "image")
             return@withContext listOf(PageItem(0, localImg.toURI().toString(), "Página 1"))
         }
-        val cached = downloadToOfflineCache(fileId, format)
+        onProgress?.invoke("Descargando desde Google Drive...", 5)
+        val cached = downloadToOfflineCache(fileId, format) { pct ->
+            onProgress?.invoke("Descargando tomo... $pct%", (pct * 75) / 100)
+        }
+        onProgress?.invoke("Preparando páginas...", 82)
         when (format) {
             "pdf" -> localManager.renderPdfPages(cached)
-            "cbz", "zip" -> localManager.extractZipPages(cached)
+            "cbz", "zip", "epub", "cbr" -> localManager.extractZipPages(cached)
             else -> listOf(PageItem(0, cached.toURI().toString(), cached.name))
         }
     }

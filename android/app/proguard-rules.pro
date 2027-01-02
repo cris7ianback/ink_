@@ -1,9 +1,8 @@
 # Ink ProGuard / R8 rules for Google Play Release
 -keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
 
-# Keep data models & Room entities
--keep class com.ink.reader.data.model.** { *; }
--keep class com.ink.reader.data.db.** { *; }
+# Keep data models, sync clients & Room entities
+-keep class com.ink.reader.data.** { *; }
 
 # Kotlinx Serialization
 -keepattributes RuntimeVisibleAnnotations, AnnotationDefault

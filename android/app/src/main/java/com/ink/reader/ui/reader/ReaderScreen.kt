@@ -12,7 +12,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -25,6 +28,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -65,7 +69,10 @@ fun ReaderScreen(
     initialPage: Int,
     initialMode: ReadingMode,
     loading: Boolean,
+    loadingLabel: String = "Cargando páginas...",
+    loadingPercent: Int = 0,
     error: String?,
+    onRetry: (() -> Unit)? = null,
     nextChapterTitle: String? = null,
     onNextChapter: (() -> Unit)? = null,
     onSaveProgress: (pageIndex: Int, totalPages: Int, mode: ReadingMode) -> Unit,
@@ -79,6 +86,11 @@ fun ReaderScreen(
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentPage)
+    val pagerState = rememberPagerState(
+        initialPage = currentPage,
+        pageCount = { pages.size.coerceAtLeast(1) }
+    )
 
     DisposableEffect(chapter.id, pages.size) {
         onDispose {
@@ -95,19 +107,33 @@ fun ReaderScreen(
     ) {
         when {
             loading -> {
-                CircularProgressIndicator(
-                    modifier = Modifier.align(Alignment.Center),
-                    color = Color.White
-                )
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(color = Color.White)
+                    Text(loadingLabel, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    if (loadingPercent > 0) {
+                        LinearProgressIndicator(
+                            progress = { (loadingPercent / 100f).coerceIn(0f, 1f) },
+                            color = Color.White,
+                            modifier = Modifier.width(220.dp)
+                        )
+                    }
+                }
             }
             error != null -> {
-                Text(
-                    text = error,
-                    color = Color(0xFFEF4444),
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(24.dp)
-                )
+                Column(
+                    modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(text = error, color = Color(0xFFEF4444))
+                    if (onRetry != null) {
+                        Button(onClick = onRetry) { Text("Reintentar") }
+                    }
+                }
             }
             pages.isEmpty() -> {
                 Text(
@@ -117,9 +143,14 @@ fun ReaderScreen(
                 )
             }
             mode == ReadingMode.WEBTOON -> {
-                val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentPage)
-                LaunchedEffect(listState) {
-                    snapshotFlow { listState.firstVisibleItemIndex }
+                LaunchedEffect(listState, pages.size) {
+                    snapshotFlow {
+                        if (!listState.canScrollForward && pages.isNotEmpty()) {
+                            pages.lastIndex
+                        } else {
+                            listState.firstVisibleItemIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
+                        }
+                    }
                         .distinctUntilChanged()
                         .collect { idx ->
                             currentPage = idx
@@ -200,13 +231,8 @@ fun ReaderScreen(
                 }
             }
             else -> {
-                val pagerState = rememberPagerState(
-                    initialPage = currentPage,
-                    pageCount = { pages.size }
-                )
-
-                LaunchedEffect(pagerState) {
-                    snapshotFlow { pagerState.currentPage }
+                LaunchedEffect(pagerState, pages.size) {
+                    snapshotFlow { pagerState.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0)) }
                         .distinctUntilChanged()
                         .collect { idx ->
                             currentPage = idx
@@ -291,10 +317,14 @@ fun ReaderScreen(
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
             Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = {
                             if (pages.isNotEmpty()) onSaveProgress(currentPage, pages.size, mode)
@@ -347,24 +377,40 @@ fun ReaderScreen(
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
                     Text(
                         "${currentPage + 1} / ${pages.size}",
                         style = MaterialTheme.typography.labelMedium
                     )
-                    Slider(
-                        value = currentPage.toFloat(),
-                        onValueChange = { currentPage = it.toInt() },
-                        valueRange = 0f..(pages.size - 1).coerceAtLeast(1).toFloat(),
-                        modifier = Modifier.weight(1f)
-                    )
+                    if (pages.size > 1) {
+                        Slider(
+                            value = currentPage.toFloat().coerceIn(0f, (pages.size - 1).toFloat()),
+                            onValueChange = { target ->
+                                val idx = target.toInt().coerceIn(0, pages.lastIndex)
+                                currentPage = idx
+                                scope.launch {
+                                    if (mode == ReadingMode.WEBTOON) {
+                                        listState.scrollToItem(idx)
+                                    } else {
+                                        pagerState.scrollToPage(idx)
+                                    }
+                                }
+                            },
+                            valueRange = 0f..(pages.size - 1).toFloat(),
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        Box(modifier = Modifier.weight(1f))
+                    }
                     Text(
                         "${(zoomScale * 100).toInt()}%",
                         style = MaterialTheme.typography.labelSmall,

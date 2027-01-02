@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -268,10 +269,13 @@ fun InkApp() {
     // Detail & Reader state
     var selectedManga by remember { mutableStateOf<LibraryItem?>(null) }
     var chapters by remember { mutableStateOf<List<Chapter>>(emptyList()) }
+    var chaptersLoading by remember { mutableStateOf(false) }
     var activeReader by remember { mutableStateOf<Pair<LibraryItem, Chapter>?>(null) }
     var readerPages by remember { mutableStateOf<List<PageItem>>(emptyList()) }
     var readerInitialPage by remember { mutableIntStateOf(0) }
     var readerLoading by remember { mutableStateOf(false) }
+    var readerLoadingLabel by remember { mutableStateOf("Cargando páginas...") }
+    var readerLoadingPercent by remember { mutableIntStateOf(0) }
     var readerError by remember { mutableStateOf<String?>(null) }
 
     // Explore state
@@ -290,6 +294,7 @@ fun InkApp() {
         )
     }
     var driveEntries by remember { mutableStateOf<List<DriveEntry>>(emptyList()) }
+    var driveLoading by remember { mutableStateOf(false) }
     var driveSelectMode by remember { mutableStateOf(false) }
     var selectedDriveIds by remember { mutableStateOf(setOf<String>()) }
     var driveSecretInput by remember { mutableStateOf(driveClient.clientSecret) }
@@ -585,11 +590,12 @@ fun InkApp() {
     fun openManga(item: LibraryItem) {
         selectedManga = item
         chapters = emptyList()
+        chaptersLoading = true
         scope.launch {
             if (updatesByManga.containsKey(item.id)) {
                 db.chapterTrackerDao().clearNew(item.id)
             }
-            val loaded = runCatching {
+            val result = runCatching {
                 when (item.sourceType) {
                     "local" -> localManager.listChapters(item)
                     "gdrive" -> {
@@ -612,17 +618,24 @@ fun InkApp() {
                     }
                     else -> registry.get(item.sourceId)?.getChapters(item.pathOrId).orEmpty()
                 }
-            }.getOrDefault(emptyList())
-            chapters = loaded
-            if (item.sourceType == "gdrive") {
-                loaded.take(2).reversed().forEach { enqueueDrivePrefetch(it, highPriority = true) }
             }
+            result.onSuccess { loaded ->
+                chapters = loaded
+                if (item.sourceType == "gdrive") {
+                    loaded.take(2).reversed().forEach { enqueueDrivePrefetch(it, highPriority = true) }
+                }
+            }.onFailure { err ->
+                notify("Error cargando capítulos: ${err.message}")
+            }
+            chaptersLoading = false
         }
     }
 
     fun openChapter(manga: LibraryItem, chapter: Chapter) {
         activeReader = manga to chapter
         readerLoading = true
+        readerLoadingLabel = "Cargando páginas..."
+        readerLoadingPercent = 5
         readerError = null
         readerPages = emptyList()
         scope.launch {
@@ -631,7 +644,10 @@ fun InkApp() {
             val result = runCatching {
                 when (chapter.sourceType) {
                     "local" -> localManager.getPages(chapter.pathOrId, chapter.format)
-                    "gdrive" -> driveClient.getPages(chapter.pathOrId, chapter.format)
+                    "gdrive" -> driveClient.getPages(chapter.pathOrId, chapter.format) { lbl, pct ->
+                        readerLoadingLabel = lbl
+                        readerLoadingPercent = pct
+                    }
                     else -> registry.get(chapter.sourceId)?.getPages(chapter.pathOrId).orEmpty()
                 }
             }
@@ -721,7 +737,10 @@ fun InkApp() {
                 initialPage = readerInitialPage,
                 initialMode = defaultMode,
                 loading = readerLoading,
+                loadingLabel = readerLoadingLabel,
+                loadingPercent = readerLoadingPercent,
                 error = readerError,
+                onRetry = { openChapter(currentReader.first, currentReader.second) },
                 nextChapterTitle = nextCh?.title,
                 onNextChapter = nextCh?.let { target -> { openChapter(currentReader.first, target) } },
                 onSaveProgress = { pageIdx, total, mode ->
@@ -743,7 +762,10 @@ fun InkApp() {
                         db.libraryDao().touchLastRead(currentReader.first.id, now)
                     }
                 },
-                onBack = { activeReader = null }
+                onBack = {
+                    activeReader = null
+                    syncCloudNow(silent = true)
+                }
             )
             return@InkTheme
         }
@@ -1199,6 +1221,16 @@ fun InkApp() {
 
                     // ---------- GOOGLE DRIVE (Grilla visual 2:3 + 1-click OAuth) ----------
                     2 -> {
+                        LaunchedEffect(driveConnected, driveFolderStack) {
+                            if (driveConnected) {
+                                driveLoading = true
+                                driveEntries = emptyList()
+                                runCatching { driveClient.listFolder(driveFolderStack.last().first) }
+                                    .onSuccess { driveEntries = it }
+                                    .onFailure { notify("Drive: ${it.message}") }
+                                driveLoading = false
+                            }
+                        }
                         Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (!driveConnected) {
                                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1353,6 +1385,21 @@ fun InkApp() {
                                     }) { Text("Salir") }
                                 }
 
+                                if (driveLoading) {
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            CircularProgressIndicator()
+                                            Text("Cargando carpeta de Google Drive...", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                } else if (driveEntries.isEmpty()) {
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Text("Carpeta vacía o sin archivos compatibles", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                } else {
                                 LazyVerticalGrid(
                                     columns = GridCells.Adaptive(124.dp),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1453,6 +1500,7 @@ fun InkApp() {
                                             Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
                                     }
+                                }
                                 }
                             }
                         }
@@ -1752,6 +1800,27 @@ fun InkApp() {
                                 notify("Marcado como finalizado")
                             }
                         }) { Text("✓ Finalizado") }
+                    }
+                    if (chaptersLoading) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                            Text(
+                                "  Cargando capítulos...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else if (chapters.isEmpty()) {
+                        Text(
+                            "No se encontraron capítulos legibles.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 16.dp)
+                        )
                     }
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(chapters, key = { it.id }) { ch ->

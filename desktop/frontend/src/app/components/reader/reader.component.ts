@@ -107,8 +107,26 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdf.worker.min.mjs';
               <button class="btn btn-ghost icon-btn" (click)="adjustZoom(0.15)" title="Acercar (+)">+</button>
             </div>
           </div>
+
+          <div class="control-row">
+            <span class="control-label mobile-only">Brillo</span>
+            <div class="zoom-box dimmer-box" title="Brillo nocturno">
+              <span class="dimmer-icon">☀</span>
+              <input
+                type="range"
+                min="30"
+                max="100"
+                [value]="brightness()"
+                (input)="onBrightness($event)"
+                class="dimmer-slider" />
+            </div>
+          </div>
         </div>
       </header>
+
+      @if (brightness() < 100) {
+        <div class="night-dimmer" [style.opacity]="(100 - brightness()) / 100"></div>
+      }
 
       <!-- Main Viewport -->
       <main
@@ -469,6 +487,30 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = 'assets/pdf.worker.min.mjs';
       cursor: pointer;
     }
 
+    .dimmer-box {
+      padding: 4px 10px;
+      gap: 6px;
+    }
+
+    .dimmer-icon {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .dimmer-slider {
+      width: 68px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    .night-dimmer {
+      position: fixed;
+      inset: 0;
+      z-index: 58;
+      background: #000000;
+      pointer-events: none;
+    }
+
     .viewport {
       flex: 1;
       overflow: auto;
@@ -703,9 +745,11 @@ export class ReaderComponent implements OnChanges, OnDestroy {
   readonly readingMode = signal<ReadingMode>('webtoon');
   readonly zoomMode = signal<ZoomMode>('fit-width');
   readonly zoomScale = signal(1);
+  readonly brightness = signal(100);
   readonly currentPageIndex = signal(0);
   readonly savedLabel = signal('');
 
+  private wakeLock: { release?: () => Promise<void> } | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private pdfObjectUrls: string[] = [];
   private readonly onReaderProgress = (ev: Event): void => {
@@ -717,6 +761,23 @@ export class ReaderComponent implements OnChanges, OnDestroy {
 
   constructor(private wails: WailsService) {
     window.addEventListener('ink:reader-progress', this.onReaderProgress);
+    void this.requestWakeLock();
+  }
+
+  private async requestWakeLock(): Promise<void> {
+    try {
+      const nav = navigator as unknown as { wakeLock?: { request: (t: string) => Promise<{ release?: () => Promise<void> }> } };
+      if (nav.wakeLock) {
+        this.wakeLock = await nav.wakeLock.request('screen');
+      }
+    } catch {
+      // ignore if unsupported or not visible
+    }
+  }
+
+  onBrightness(e: Event): void {
+    const val = Number((e.target as HTMLInputElement).value);
+    this.brightness.set(Math.min(100, Math.max(30, val)));
   }
 
   ngOnChanges(changes: SimpleChanges): void {
@@ -731,6 +792,7 @@ export class ReaderComponent implements OnChanges, OnDestroy {
 
   ngOnDestroy(): void {
     window.removeEventListener('ink:reader-progress', this.onReaderProgress);
+    void this.wakeLock?.release?.().catch(() => {});
     this.flushSaveProgress();
     this.revokePdfUrls();
   }

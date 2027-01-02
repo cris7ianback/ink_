@@ -52,11 +52,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
+import com.ink.reader.VolumeKeyBus
 import com.ink.reader.data.model.Chapter
 import com.ink.reader.data.model.LibraryItem
 import com.ink.reader.data.model.PageItem
@@ -88,13 +90,38 @@ fun ReaderScreen(
     }
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var dimmerAlpha by remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val view = LocalView.current
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = currentPage)
     val pagerState = rememberPagerState(
         initialPage = currentPage,
         pageCount = { pages.size.coerceAtLeast(1) }
     )
+
+    // Keep screen awake & enable hardware Volume keys for page turns while reading
+    DisposableEffect(Unit) {
+        view.keepScreenOn = true
+        VolumeKeyBus.readerActive = true
+        onDispose {
+            view.keepScreenOn = false
+            VolumeKeyBus.readerActive = false
+        }
+    }
+
+    LaunchedEffect(mode, pages.size) {
+        VolumeKeyBus.events.collect { delta ->
+            if (pages.isEmpty()) return@collect
+            val target = (currentPage + delta).coerceIn(0, pages.lastIndex)
+            currentPage = target
+            if (mode == ReadingMode.WEBTOON) {
+                listState.animateScrollToItem(target)
+            } else {
+                pagerState.animateScrollToPage(target)
+            }
+        }
+    }
 
     // Preload next 4 pages in background with Coil for instant 0ms page turns
     LaunchedEffect(currentPage, pages) {
@@ -384,8 +411,39 @@ fun ReaderScreen(
                             )
                         }
                     }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 2.dp)
+                    ) {
+                        Text(
+                            "☀ Brillo",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Slider(
+                            value = 1f - dimmerAlpha,
+                            onValueChange = { dimmerAlpha = (1f - it).coerceIn(0f, 0.72f) },
+                            valueRange = 0.28f..1f,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            "${((1f - dimmerAlpha) * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
+        }
+
+        // Night dimmer overlay (non-blocking visual filter)
+        if (dimmerAlpha > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = dimmerAlpha))
+            )
         }
 
         // Bottom HUD

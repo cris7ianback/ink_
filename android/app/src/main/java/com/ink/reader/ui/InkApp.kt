@@ -69,7 +69,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -109,6 +111,7 @@ import com.ink.reader.data.sources.OpdsSource
 import com.ink.reader.data.sources.SourceRegistry
 import com.ink.reader.ui.reader.ReaderScreen
 import com.ink.reader.ui.theme.InkTheme
+import com.ink.reader.ui.theme.InkThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -230,7 +233,11 @@ fun InkApp() {
         if (shouldSignal) prefetchSignal.trySend(Unit)
     }
 
-    var darkTheme by remember { mutableStateOf(true) }
+    val uiPrefs = remember { context.getSharedPreferences("ink_ui_prefs", android.content.Context.MODE_PRIVATE) }
+    var themeMode by remember {
+        val saved = uiPrefs.getString("theme_mode", InkThemeMode.DARK.name).orEmpty()
+        mutableStateOf(runCatching { InkThemeMode.valueOf(saved) }.getOrDefault(InkThemeMode.DARK))
+    }
     var defaultMode by remember { mutableStateOf(ReadingMode.WEBTOON) }
     var activeTab by remember { mutableIntStateOf(0) }
     var statusFilter by remember { mutableStateOf(StatusFilter.ALL) }
@@ -715,7 +722,7 @@ fun InkApp() {
         }
     }
 
-    InkTheme(darkTheme = darkTheme) {
+    InkTheme(themeMode = themeMode) {
         // Native Android back gesture / button handling
         BackHandler(
             enabled = activeReader != null ||
@@ -843,7 +850,7 @@ fun InkApp() {
                             selected = activeTab == 1,
                             onClick = { activeTab = 1 },
                             icon = { Icon(Icons.Default.Explore, contentDescription = null) },
-                            label = { Text(if (BuildConfig.INCLUDE_PUBLIC_SOURCES) "Fuentes" else "OPDS") }
+                            label = { Text("Explorar") }
                         )
                         NavigationBarItem(
                             selected = activeTab == 2,
@@ -916,7 +923,127 @@ fun InkApp() {
                                 }
                             }
 
+                            val finishedChapters = remember(progressEntities) {
+                                progressEntities.count { it.totalPages > 0 && it.pageIndex + 1 >= it.totalPages }
+                            }
+                            val finishedMangas = remember(library, latestProgressByManga) {
+                                library.count { readBadgeFor(it).filter == StatusFilter.DONE }
+                            }
+                            val streakDays = remember(progressEntities) {
+                                val days = progressEntities
+                                    .map { (if (it.updatedAt > 10_000_000_000L) it.updatedAt else it.updatedAt * 1000L) / 86_400_000L }
+                                    .distinct()
+                                    .sortedDescending()
+                                if (days.isEmpty()) 0 else {
+                                    val today = System.currentTimeMillis() / 86_400_000L
+                                    var streak = 0
+                                    var expected = if (days.first() >= today - 1L) days.first() else -1L
+                                    for (d in days) {
+                                        if (d == expected) {
+                                            streak++
+                                            expected--
+                                        } else break
+                                    }
+                                    streak
+                                }
+                            }
+
+                            if (progressEntities.isNotEmpty() && statusFilter == StatusFilter.ALL) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("🔥 Racha: $streakDays día(s)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("$finishedChapters cap. leídos · $finishedMangas finalizados", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+
                             if (continueReading.isNotEmpty() && statusFilter == StatusFilter.ALL) {
+                                val hero = continueReading.first()
+                                val heroBadge = readBadgeFor(hero)
+                                val heroProg = latestProgressByManga[hero.id]
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                                        .height(126.dp)
+                                        .clickable { openManga(hero) }
+                                ) {
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        if (hero.coverUrl.isNotBlank()) {
+                                            AsyncImage(
+                                                model = hero.coverUrl,
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize().blur(18.dp)
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(
+                                                    Brush.horizontalGradient(
+                                                        listOf(Color(0xE60A0A0A), Color(0xB30A0A0A))
+                                                    )
+                                                )
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxSize().padding(12.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(68.dp)
+                                                    .fillMaxSize()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            ) {
+                                                if (hero.coverUrl.isNotBlank()) {
+                                                    AsyncImage(
+                                                        model = hero.coverUrl,
+                                                        contentDescription = hero.title,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize()
+                                                    )
+                                                }
+                                            }
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Text("SEGUIR LEYENDO", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFFB3B3B3))
+                                                Text(hero.title, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(
+                                                    heroProg?.chapterTitle ?: hero.sourceType,
+                                                    fontSize = 11.sp,
+                                                    color = Color(0xFFD4D4D4),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                LinearProgressIndicator(
+                                                    progress = { heroBadge.pct / 100f },
+                                                    color = Color.White,
+                                                    trackColor = Color(0x44FFFFFF),
+                                                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+                                                )
+                                            }
+                                            Button(onClick = { openManga(hero) }) {
+                                                Text("▶")
+                                            }
+                                        }
+                                    }
+                                }
                                 Text(
                                     "CONTINUAR LEYENDO",
                                     fontSize = 10.sp,
@@ -1525,13 +1652,23 @@ fun InkApp() {
                             verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
                             item {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("Modo oscuro (Ink)")
-                                    Switch(checked = darkTheme, onCheckedChange = { darkTheme = it })
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Tema de la aplicación", style = MaterialTheme.typography.titleSmall)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        InkThemeMode.entries.forEach { tm ->
+                                            FilterChip(
+                                                selected = themeMode == tm,
+                                                onClick = {
+                                                    themeMode = tm
+                                                    uiPrefs.edit().putString("theme_mode", tm.name).apply()
+                                                },
+                                                label = { Text(tm.label) }
+                                            )
+                                        }
+                                    }
                                 }
                             }
                             item {

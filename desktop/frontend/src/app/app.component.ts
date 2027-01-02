@@ -107,7 +107,46 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
             </div>
           </header>
 
+          @if (readingStats().totalRead > 0 && statusFilter() === 'all' && !libraryFilter().trim()) {
+            <div class="stats-strip">
+              <span>🔥 Racha: <strong>{{ readingStats().streak }} día(s)</strong></span>
+              <span>{{ readingStats().totalRead }} leídos · {{ readingStats().doneMangas }} finalizados</span>
+            </div>
+          }
+
           @if (continueReading().length > 0 && statusFilter() === 'all' && !libraryFilter().trim()) {
+            @let hero = continueReading()[0];
+            @let heroSt = getReadStatus(hero);
+            <section class="hero-card" (click)="openMangaDetail(hero)">
+              @if (hero.coverUrl) {
+                <img class="hero-bg" [src]="hero.coverUrl" alt="" />
+              }
+              <div class="hero-scrim"></div>
+              <div class="hero-content">
+                <div class="hero-thumb">
+                  @if (hero.coverUrl) {
+                    <img [src]="hero.coverUrl" [alt]="hero.title" />
+                  } @else {
+                    <div class="cover-placeholder">{{ hero.format.toUpperCase() }}</div>
+                  }
+                </div>
+                <div class="hero-info">
+                  <span class="hero-eyebrow">SEGUIR LEYENDO</span>
+                  <h2 class="hero-title">{{ hero.title }}</h2>
+                  <p class="hero-sub">{{ progressMap()[hero.id]?.chapterTitle || hero.sourceType }}</p>
+                  <div class="continue-progress-row">
+                    <div class="continue-bar"><div class="continue-fill" [style.width.%]="heroSt.pct"></div></div>
+                    <span class="continue-pct">{{ heroSt.label }}</span>
+                  </div>
+                </div>
+                <button class="btn btn-primary hero-cta" (click)="$event.stopPropagation(); openMangaDetail(hero)">
+                  ▶ Continuar
+                </button>
+              </div>
+            </section>
+          }
+
+          @if (continueReading().length > 1 && statusFilter() === 'all' && !libraryFilter().trim()) {
             <section class="continue-section">
               <div class="section-label">Continuar leyendo</div>
               <div class="continue-row">
@@ -460,7 +499,9 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
                 <span>Tema</span>
                 <select class="input" [(ngModel)]="settingsForm.theme" (ngModelChange)="applyTheme($event)">
                   <option value="dark">Oscuro (Ink)</option>
+                  <option value="amoled">AMOLED Puro (#000)</option>
                   <option value="light">Claro</option>
+                  <option value="sepia">Sepia (Papel)</option>
                 </select>
               </label>
               <label class="field">
@@ -739,6 +780,112 @@ type Tab = 'library' | 'explore' | 'drive' | 'settings';
 
     .continue-section {
       margin-bottom: 26px;
+    }
+
+    .stats-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 9px 14px;
+      margin-bottom: 14px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .stats-strip strong {
+      color: var(--text);
+    }
+
+    .hero-card {
+      position: relative;
+      overflow: hidden;
+      border-radius: 18px;
+      border: 1px solid var(--border);
+      margin-bottom: 20px;
+      cursor: pointer;
+      background: var(--surface);
+    }
+
+    .hero-bg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      filter: blur(22px) saturate(1.2);
+      transform: scale(1.15);
+      opacity: 0.45;
+    }
+
+    .hero-scrim {
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(90deg, rgba(10, 10, 10, 0.9) 0%, rgba(10, 10, 10, 0.72) 100%);
+    }
+
+    .hero-content {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 16px;
+    }
+
+    .hero-thumb {
+      width: 68px;
+      height: 100px;
+      border-radius: 10px;
+      overflow: hidden;
+      flex-shrink: 0;
+      background: var(--bg);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+    }
+
+    .hero-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+
+    .hero-info {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .hero-eyebrow {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: #a3a3a3;
+    }
+
+    .hero-title {
+      font-size: 17px;
+      font-weight: 700;
+      color: #ffffff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .hero-sub {
+      font-size: 12px;
+      color: #d4d4d4;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .hero-cta {
+      flex-shrink: 0;
     }
 
     .sync-banner {
@@ -1763,6 +1910,31 @@ export class AppComponent implements OnInit {
   readonly loadingChapters = signal(false);
   readonly activeReader = signal<{ manga: LibraryItem; chapter: Chapter } | null>(null);
 
+  readonly readingStats = computed(() => {
+    const progs = Object.values(this.progressMap());
+    const totalRead = progs.length;
+    const doneMangas = this.library().filter((i) => this.getReadStatus(i).kind === 'done').length;
+    const days = Array.from(
+      new Set(
+        progs
+          .filter((p) => p.updatedAt > 0)
+          .map((p) => Math.floor((p.updatedAt > 1e10 ? p.updatedAt / 1000 : p.updatedAt) / 86400)),
+      ),
+    ).sort((a, b) => b - a);
+    let streak = 0;
+    if (days.length > 0) {
+      const today = Math.floor(Date.now() / 86400000);
+      let expected = days[0] >= today - 1 ? days[0] : -1;
+      for (const d of days) {
+        if (d === expected) {
+          streak++;
+          expected--;
+        } else break;
+      }
+    }
+    return { totalRead, doneMangas, streak };
+  });
+
   readonly continueReading = computed(() =>
     this.library()
       .filter((i) => this.getReadStatus(i).kind === 'reading')
@@ -1970,12 +2142,14 @@ export class AppComponent implements OnInit {
     }, 2600);
   }
 
-  applyTheme(theme: 'dark' | 'light'): void {
+  applyTheme(theme: AppSettings['theme']): void {
     document.documentElement.setAttribute('data-theme', theme);
   }
 
   async toggleTheme(): Promise<void> {
-    const next = this.settings().theme === 'dark' ? 'light' : 'dark';
+    const order: AppSettings['theme'][] = ['dark', 'amoled', 'light', 'sepia'];
+    const idx = order.indexOf(this.settings().theme);
+    const next = order[(idx + 1) % order.length];
     this.applyTheme(next);
     this.settingsForm.theme = next;
     await this.persistSettings(false);

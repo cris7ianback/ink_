@@ -1,6 +1,6 @@
 export type ReadingMode = 'webtoon' | 'rtl' | 'ltr';
 export type ZoomMode = 'fit-width' | 'fit-height' | 'original';
-export type ThemeMode = 'dark' | 'light';
+export type ThemeMode = 'dark' | 'amoled' | 'light' | 'sepia';
 
 export interface LibraryItem {
   id: string;

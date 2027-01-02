@@ -6,7 +6,7 @@ export interface SyncSnapshot {
   updatedAt: number;
   gdriveRootFolderId?: string;
   gdriveRootFolderName?: string;
-  theme?: 'dark' | 'light';
+  theme?: AppSettings['theme'];
   defaultReadingMode?: AppSettings['defaultReadingMode'];
   defaultZoomMode?: AppSettings['defaultZoomMode'];
   library: LibraryItem[];
